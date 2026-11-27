@@ -5,15 +5,10 @@ import { LocalizedApiError, normalizeApiError } from "@/lib/api-errors";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
-  DEFAULT_UNIT_NOOVERLAP_ENABLED,
   OBJECTIVE_WEIGHT_DEFAULTS,
   OBJECTIVE_WEIGHT_KEYS,
-  TIER_KEYS,
-  buildSolverParamsPayload,
-  getGridSolverSettingsKey,
-  type GridSolverSettings,
+  OBJECTIVE_METRIC_KEYS,
   type ObjectiveWeightKey,
-  type TierHours,
 } from "@/lib/grid-solver-settings";
 import { useI18n } from "@/lib/use-i18n";
 import {
@@ -22,12 +17,6 @@ import {
   invalidateGridScreenContext,
 } from "@/lib/screen-context";
 
-type TierKey = (typeof TIER_KEYS)[number];
-const TIER_LABEL_KEYS = {
-  PRIMARY: "tier.primary",
-  SECONDARY: "tier.secondary",
-  TERTIARY: "tier.tertiary",
-} as const;
 type DayHeatmapKey = "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun";
 type DayHeatmapValues = Record<DayHeatmapKey, 1 | 2 | 3>;
 type DayHeatmapApiInput = Partial<Record<string, number>> | null;
@@ -55,12 +44,7 @@ type TimeRangeListResponse = {
 type GridDetailResponse = {
   id?: number;
   time_window_mode?: "SOFT" | "HARD" | string | null;
-  solver_params?: Record<string, unknown> | null;
-  solve_preference?: {
-    solver_params?: Record<string, unknown> | null;
-    base_weights?: Record<string, unknown> | null;
-  } | null;
-  base_weights?: Record<string, unknown> | null;
+  objective_weights?: Record<string, unknown> | null;
 };
 
 const DAY_INDEX_TO_KEY: Record<number, DayHeatmapKey> = {
@@ -205,57 +189,6 @@ function buildSmoothPath(points: Array<{ x: number; y: number }>): string {
     path += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2.x} ${p2.y}`;
   }
   return path;
-}
-
-function createEmptyTierInput(): Record<TierKey, string> {
-  return {
-    PRIMARY: "",
-    SECONDARY: "",
-    TERTIARY: "",
-  };
-}
-
-function parseTierHoursFromUnknown(input: unknown): TierHours | null {
-  if (!input || typeof input !== "object") return null;
-  const rec = input as Record<string, unknown>;
-  const out = {} as TierHours;
-  for (const tier of TIER_KEYS) {
-    const parsed = parseFiniteNumber(rec[tier]);
-    if (parsed === undefined || parsed < 0) return null;
-    out[tier] = parsed;
-  }
-  return out;
-}
-
-function formatTierHoursInput(hours: TierHours | null): Record<TierKey, string> {
-  if (!hours) return createEmptyTierInput();
-  return {
-    PRIMARY: String(hours.PRIMARY),
-    SECONDARY: String(hours.SECONDARY),
-    TERTIARY: String(hours.TERTIARY),
-  };
-}
-
-function parseTierHoursForSave(
-  source: Record<TierKey, string>,
-  messages: { required: string; nonNegative: string },
-): { value?: TierHours; error?: string } {
-  const trimmed = TIER_KEYS.map((tier) => source[tier].trim());
-  const hasAny = trimmed.some((value) => value !== "");
-  if (!hasAny) return {};
-  const hasMissing = trimmed.some((value) => value === "");
-  if (hasMissing) {
-    return { error: messages.required };
-  }
-  const out = {} as TierHours;
-  for (const tier of TIER_KEYS) {
-    const parsed = parseFiniteNumber(source[tier]);
-    if (parsed === undefined || parsed < 0) {
-      return { error: messages.nonNegative };
-    }
-    out[tier] = parsed;
-  }
-  return { value: out };
 }
 
 function DayHeatmapChart({
@@ -430,26 +363,18 @@ export default function GridSolverSettingsForm({
   );
 
   const [settingsLoading, setSettingsLoading] = useState(true);
-  const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
-  const [settingsSaved, setSettingsSaved] = useState<string | null>(null);
 
   const [objectiveOpen, setObjectiveOpen] = useState(false);
   const [weightsSaving, setWeightsSaving] = useState(false);
   const [weightsError, setWeightsError] = useState<string | null>(null);
   const [weightsSaved, setWeightsSaved] = useState<string | null>(null);
 
-  const [unitNoOverlapEnabled, setUnitNoOverlapEnabled] = useState(DEFAULT_UNIT_NOOVERLAP_ENABLED);
-  const [minRestHours, setMinRestHours] = useState("");
-  const [maxHoursDayByTier, setMaxHoursDayByTier] = useState<Record<TierKey, string>>(createEmptyTierInput());
-  const [maxHoursWeekByTier, setMaxHoursWeekByTier] = useState<Record<TierKey, string>>(createEmptyTierInput());
-  const [minHoursWeekByTier, setMinHoursWeekByTier] = useState<Record<TierKey, string>>(createEmptyTierInput());
   const [objectiveWeights, setObjectiveWeights] = useState<Record<ObjectiveWeightKey, string>>(() => {
     const initial = {} as Record<ObjectiveWeightKey, string>;
     for (const key of OBJECTIVE_WEIGHT_KEYS) initial[key] = String(OBJECTIVE_WEIGHT_DEFAULTS[key]);
     return initial;
   });
-  const solverParamsRef = useRef<Record<string, unknown>>({});
 
   const [heatmapSaving, setHeatmapSaving] = useState(false);
   const [heatmapError, setHeatmapError] = useState<string | null>(null);
@@ -710,44 +635,13 @@ export default function GridSolverSettingsForm({
             return gridRes.json().catch(() => ({}));
           },
         });
-        const solverParamsSource =
-          (gridData?.solve_preference?.solver_params && typeof gridData.solve_preference.solver_params === "object"
-            ? gridData.solve_preference.solver_params
-            : null) ??
-          (gridData?.solver_params && typeof gridData.solver_params === "object" ? gridData.solver_params : null) ??
-          {};
-        const baseWeightsSource =
-          (gridData?.solve_preference?.base_weights && typeof gridData.solve_preference.base_weights === "object"
-            ? gridData.solve_preference.base_weights
-            : null) ??
-          (gridData?.base_weights && typeof gridData.base_weights === "object" ? gridData.base_weights : null) ??
-          {};
-
+        const baseWeightsSource = gridData?.objective_weights ?? {};
         if (!mounted) return;
-
-        solverParamsRef.current = { ...(solverParamsSource as Record<string, unknown>) };
-
-        const unitNoOverlapRaw = (solverParamsSource as Record<string, unknown>).unit_nooverlap_enabled;
-        setUnitNoOverlapEnabled(
-          typeof unitNoOverlapRaw === "boolean" ? unitNoOverlapRaw : DEFAULT_UNIT_NOOVERLAP_ENABLED,
-        );
-
-        const minRestRaw = parseFiniteNumber((solverParamsSource as Record<string, unknown>).min_rest_hours);
-        setMinRestHours(minRestRaw !== undefined && minRestRaw >= 0 ? String(minRestRaw) : "");
-
-        const maxDayParsed = parseTierHoursFromUnknown((solverParamsSource as Record<string, unknown>).max_hours_day_by_tier);
-        const maxWeekParsed = parseTierHoursFromUnknown((solverParamsSource as Record<string, unknown>).max_hours_week_by_tier);
-        const minWeekParsed = parseTierHoursFromUnknown((solverParamsSource as Record<string, unknown>).min_hours_week_by_tier);
-
-        setMaxHoursDayByTier(formatTierHoursInput(maxDayParsed));
-        setMaxHoursWeekByTier(formatTierHoursInput(maxWeekParsed));
-        setMinHoursWeekByTier(formatTierHoursInput(minWeekParsed));
 
         const nextWeights = {} as Record<ObjectiveWeightKey, string>;
         for (const key of OBJECTIVE_WEIGHT_KEYS) {
           const sourceValue =
-            parseFiniteNumber((baseWeightsSource as Record<string, unknown>)[key]) ??
-            parseFiniteNumber((solverParamsSource as Record<string, unknown>)[key]) ??
+            parseFiniteNumber(baseWeightsSource[OBJECTIVE_METRIC_KEYS[key]]) ??
             OBJECTIVE_WEIGHT_DEFAULTS[key];
           if (key === "stability_weight") {
             nextWeights[key] = String(clamp(sourceValue, 0, 100));
@@ -769,11 +663,11 @@ export default function GridSolverSettingsForm({
     };
   }, [gridId, tt]);
 
-  const patchSolverParams = async (solverParams: Record<string, unknown>) => {
+  const patchObjectiveWeights = async (objectiveWeights: Record<string, unknown>) => {
     const response = await fetch(`/api/grids/${encodeURIComponent(String(gridId))}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ solver_params: solverParams }),
+      body: JSON.stringify({ objective_weights: objectiveWeights }),
     });
     if (!response.ok) {
       const raw = await response.text().catch(() => "");
@@ -781,96 +675,6 @@ export default function GridSolverSettingsForm({
     }
     invalidateGridResource(gridId, "grid");
     invalidateGridScreenContext(gridId, "draft");
-  };
-
-  const saveConstraintSettings = async () => {
-    setSettingsSaved(null);
-    setSettingsError(null);
-
-    const parseTierSetting = (values: Record<TierKey, string>, label: string) =>
-      parseTierHoursForSave(values, {
-        required: tt(
-          "grid_solver_settings.tier_values_required",
-          "{label}: complete all tier values after filling in this setting.",
-          { label },
-        ),
-        nonNegative: tt(
-          "grid_solver_settings.tier_values_non_negative",
-          "{label}: values must be valid non-negative numbers.",
-          { label },
-        ),
-      });
-
-    const maxDayParsed = parseTierSetting(
-      maxHoursDayByTier,
-      tt("grid_solver_settings.max_hours_day_by_tier", "Maximum hours per day by tier"),
-    );
-    if (maxDayParsed.error) {
-      setSettingsError(maxDayParsed.error);
-      toast.error(maxDayParsed.error);
-      return;
-    }
-    const maxWeekParsed = parseTierSetting(
-      maxHoursWeekByTier,
-      tt("grid_solver_settings.max_hours_week_by_tier", "Maximum hours per week by tier"),
-    );
-    if (maxWeekParsed.error) {
-      setSettingsError(maxWeekParsed.error);
-      toast.error(maxWeekParsed.error);
-      return;
-    }
-    const minWeekParsed = parseTierSetting(
-      minHoursWeekByTier,
-      tt("grid_solver_settings.min_hours_week_by_tier", "Minimum hours per week by tier"),
-    );
-    if (minWeekParsed.error) {
-      setSettingsError(minWeekParsed.error);
-      toast.error(minWeekParsed.error);
-      return;
-    }
-
-    const minRestTrimmed = minRestHours.trim();
-    let minRestParsed: number | undefined;
-    if (minRestTrimmed !== "") {
-      const parsed = parseFiniteNumber(minRestTrimmed);
-      if (parsed === undefined || parsed < 0) {
-        const msg = tt(
-          "grid_solver_settings.min_rest_non_negative",
-          "Minimum rest hours must be a non-negative number.",
-        );
-        setSettingsError(msg);
-        toast.error(msg);
-        return;
-      }
-      minRestParsed = parsed;
-    }
-
-    const settings: GridSolverSettings = {
-      unit_nooverlap_enabled: unitNoOverlapEnabled,
-    };
-    if (maxDayParsed.value) settings.max_hours_day_by_tier = maxDayParsed.value;
-    if (maxWeekParsed.value) settings.max_hours_week_by_tier = maxWeekParsed.value;
-    if (minWeekParsed.value) settings.min_hours_week_by_tier = minWeekParsed.value;
-    if (minRestParsed !== undefined) settings.min_rest_hours = minRestParsed;
-
-    const payload = buildSolverParamsPayload(settings);
-    const mergedSolverParams = { ...solverParamsRef.current, ...payload };
-
-    setSettingsSaving(true);
-    try {
-      await patchSolverParams(mergedSolverParams);
-      solverParamsRef.current = mergedSolverParams;
-      window.localStorage.setItem(getGridSolverSettingsKey(gridId), JSON.stringify(mergedSolverParams));
-      const msg = tt("grid_solver_settings.saved", "Saved.");
-      setSettingsSaved(msg);
-      toast.success(msg);
-    } catch (error: unknown) {
-      const msg = normalizeApiError(error, tt("grid_solver_settings.save_failed", "Could not save settings."));
-      setSettingsError(msg);
-      toast.error(msg);
-    } finally {
-      setSettingsSaving(false);
-    }
   };
 
   const saveObjectiveWeights = async () => {
@@ -909,20 +713,12 @@ export default function GridSolverSettingsForm({
       parsedWeights[row.key] = parsed;
     }
 
-    const settings: GridSolverSettings = { unit_nooverlap_enabled: unitNoOverlapEnabled };
-    for (const key of OBJECTIVE_WEIGHT_KEYS) {
-      const next = parsedWeights[key];
-      if (typeof next === "number") settings[key] = next;
-    }
-
-    const payload = buildSolverParamsPayload(settings);
-    const mergedSolverParams = { ...solverParamsRef.current, ...payload };
-
+    const payload = Object.fromEntries(
+      OBJECTIVE_WEIGHT_KEYS.map((key) => [OBJECTIVE_METRIC_KEYS[key], parsedWeights[key]]),
+    );
     setWeightsSaving(true);
     try {
-      await patchSolverParams(mergedSolverParams);
-      solverParamsRef.current = mergedSolverParams;
-      window.localStorage.setItem(getGridSolverSettingsKey(gridId), JSON.stringify(mergedSolverParams));
+      await patchObjectiveWeights(payload);
       const msg = tt("grid_solver_settings.saved", "Saved.");
       setWeightsSaved(msg);
       toast.success(msg);
@@ -1104,123 +900,7 @@ export default function GridSolverSettingsForm({
 
   return (
     <div className="space-y-6">
-        <section className="rounded-xl border border-gray-200 p-5">
-          <h2 className="text-base font-semibold text-gray-900">{tt("grid_solver_settings.constraints", "Constraints")}</h2>
-          <p className="mt-1 text-sm text-gray-500">
-            {tt("grid_solver_settings.constraints_help", "Configure hard and soft constraints sent in solver_params.")}
-          </p>
-
-          {settingsError ? <div className="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{settingsError}</div> : null}
-          {settingsSaved ? <div className="mt-4 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{settingsSaved}</div> : null}
-
-          <div className="mt-4 space-y-4">
-            <div className="rounded-md border p-4">
-              <div className="text-sm font-medium">{tt("grid_solver_settings.unit_nooverlap_title", "Prevent overlap for same unit")}</div>
-              <p className="mt-1 text-xs text-gray-500">
-                {tt("grid_solver_settings.unit_nooverlap_help", "When enabled, cells from the same unit cannot overlap in time.")}
-              </p>
-              <div className="mt-3 flex flex-wrap gap-2">
-                {[true, false].map((value) => (
-                  <button
-                    key={`unit-nooverlap-${value ? "on" : "off"}`}
-                    type="button"
-                    onClick={() => setUnitNoOverlapEnabled(value)}
-                    className={`rounded-full border px-4 py-2 text-sm transition-colors ${
-                      unitNoOverlapEnabled === value
-                        ? "border-black bg-black text-white"
-                        : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
-                    }`}
-                  >
-                    {value ? tt("common.enabled", "Enabled") : tt("common.disabled", "Disabled")}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="rounded-md border p-4">
-              <div className="text-sm font-medium">{tt("grid_solver_settings.min_rest_hours", "Minimum rest between shifts (hours)")}</div>
-              <p className="mt-1 text-xs text-gray-500">
-                {tt("grid_solver_settings.min_rest_hours_help", "Leave blank to keep backend/default behavior.")}
-              </p>
-              <input
-                type="number"
-                min={0}
-                step={0.5}
-                className="mt-3 w-56 rounded-md border border-gray-300 px-3 py-2 text-sm"
-                value={minRestHours}
-                onChange={(event) => {
-                  setMinRestHours(event.target.value);
-                  setSettingsSaved(null);
-                }}
-                placeholder={tt("grid_solver_settings.min_rest_placeholder", "e.g. 8")}
-              />
-            </div>
-
-            <div className="rounded-md border p-4 space-y-4">
-              <div>
-                <div className="text-sm font-medium">{tt("grid_solver_settings.tier_hours_title", "Max/Min hours by tier")}</div>
-                <p className="mt-1 text-xs text-gray-500">
-                  {tt("grid_solver_settings.tier_hours_help", "Provide all 3 tier values in each row, or leave the whole row empty.")}
-                </p>
-              </div>
-
-              {[
-                {
-                  key: "max_day" as const,
-                  label: tt("grid_solver_settings.max_hours_day_by_tier", "Max hours/day by tier"),
-                  value: maxHoursDayByTier,
-                  setter: setMaxHoursDayByTier,
-                },
-                {
-                  key: "max_week" as const,
-                  label: tt("grid_solver_settings.max_hours_week_by_tier", "Max hours/week by tier"),
-                  value: maxHoursWeekByTier,
-                  setter: setMaxHoursWeekByTier,
-                },
-                {
-                  key: "min_week" as const,
-                  label: tt("grid_solver_settings.min_hours_week_by_tier", "Min hours/week by tier"),
-                  value: minHoursWeekByTier,
-                  setter: setMinHoursWeekByTier,
-                },
-              ].map((row) => (
-                <div key={`tier-row-${row.key}`}>
-                  <div className="mb-2 text-sm text-gray-700">{row.label}</div>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                    {TIER_KEYS.map((tier) => (
-                      <div key={`${row.key}-${tier}`}>
-                        <label className="mb-1 block text-xs text-gray-500">{t(TIER_LABEL_KEYS[tier])}</label>
-                        <input
-                          type="number"
-                          min={0}
-                          step={0.1}
-                          className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
-                          value={row.value[tier]}
-                          onChange={(event) => {
-                            row.setter((prev) => ({ ...prev, [tier]: event.target.value }));
-                            setSettingsSaved(null);
-                          }}
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="text-right">
-              <button
-                type="button"
-                className="rounded bg-black px-4 py-2 text-sm text-white disabled:opacity-60"
-                disabled={settingsSaving}
-                onClick={() => void saveConstraintSettings()}
-              >
-                {settingsSaving ? tt("common.saving", "Saving...") : tt("common.save", "Save")}
-              </button>
-            </div>
-          </div>
-        </section>
-
+        {settingsError ? <div role="alert" className="text-sm text-red-700">{settingsError}</div> : null}
         <section className="rounded-xl border border-gray-200 p-5">
           <div className="text-sm font-medium">{tt("grid_solver_settings.day_heatmap_title", "Day Heatmap")}</div>
           <div className="text-xs text-gray-600">{tt("grid_solver_settings.day_heatmap_help", "Set your day intensity preferences.")}</div>
@@ -1271,7 +951,7 @@ export default function GridSolverSettingsForm({
           </div>
         </section>
 
-        <section className="rounded-xl border border-gray-200">
+        <section aria-label={tt("grid_solver_settings.objective_weights", "Advanced: Objective Weights")} className="rounded-xl border border-gray-200">
           <button
             type="button"
             onClick={() => setObjectiveOpen((prev) => !prev)}
@@ -1302,6 +982,7 @@ export default function GridSolverSettingsForm({
                     <p className="mt-1 text-xs text-gray-500">{row.help}</p>
                     <div className="mt-3 flex flex-wrap items-center gap-3">
                       <input
+                        aria-label={row.label}
                         type="number"
                         min={row.min}
                         max={row.max}
@@ -1325,7 +1006,7 @@ export default function GridSolverSettingsForm({
                 <button
                   type="button"
                   className="rounded bg-black px-4 py-2 text-sm text-white disabled:opacity-60"
-                  disabled={weightsSaving}
+                  disabled={weightsSaving || Boolean(settingsError)}
                   onClick={() => void saveObjectiveWeights()}
                 >
                   {weightsSaving ? tt("common.saving", "Saving...") : tt("common.save", "Save")}

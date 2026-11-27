@@ -1,5 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { backendFetchJSON } from "@/lib/backend";
+import { ApiError, normalizeApiError } from "@/lib/api-errors";
+import CellsLoadError from "@/components/grid/CellsLoadError";
 import { requireUserOrRedirect } from "@/lib/auth";
 import type { Role } from "@/lib/types";
 import CellsCardSwap from "@/components/grid/CellsCardSwap";
@@ -49,11 +51,31 @@ export default async function GridCellsPage({
   const t = (key: Parameters<typeof getTranslation>[1]) => getTranslation(me.preferred_language, key);
   const gridBase = `/grid/${encodeURIComponent(grid.grid_code || code)}`;
 
-  const [payload, membershipsData, participantData] = await Promise.all([
-    backendFetchJSON<any>(gridCellCardsPath(id)),
-    backendFetchJSON<any>(`/api/grid-memberships/?grid=${id}`).catch(() => []),
-    backendFetchJSON<any>(`/api/participants/?grid=${id}`).catch(() => []),
-  ]);
+  const loadResource = async (path: string) => {
+    try {
+      return await backendFetchJSON<any>(path);
+    } catch (error) {
+      // Log request identity, never response bodies, tokens or personal data.
+      console.error("[GridCellsPage] Resource fetch failed", {
+        path, status: error instanceof ApiError ? error.status : null,
+      });
+      throw error;
+    }
+  };
+  let resources;
+  try {
+    resources = await Promise.all([
+      loadResource(gridCellCardsPath(id)),
+      loadResource(`/api/grid-memberships/?grid=${id}`),
+      loadResource(`/api/participants/?grid=${id}`),
+    ]);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      redirect(`/login?next=${encodeURIComponent(nextPath)}`);
+    }
+    return <CellsLoadError message={normalizeApiError(error, "", { locale: me.preferred_language })} />;
+  }
+  const [payload, membershipsData, participantData] = resources;
   const cells = readCells(payload);
   const bundleList = Array.isArray(payload?.bundles) ? payload.bundles : [];
   const bundles: { id: number | string; name?: string; units?: unknown[] }[] = bundleList

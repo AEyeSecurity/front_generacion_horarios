@@ -3,6 +3,7 @@ import { ApiError, LocalizedApiError, normalizeApiError } from "@/lib/api-errors
 
 
 import * as React from "react";
+import { getActiveTierPools } from "@/lib/active-tier-pools";
 import {
   Dialog,
   DialogContent,
@@ -12,6 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import {
   CellStaffingEditor,
+  convertStaffingTierMode,
   EMPTY_TIER_COUNTS,
   EMPTY_TIER_POOLS,
   buildStaffOptionsPayload,
@@ -34,6 +36,7 @@ import {
   normalizeCellFormBootstrap,
   readBootstrapEntityId,
   readBootstrapEntityIds,
+  readCellTimeRangeId,
 } from "@/lib/cell-form-bootstrap";
 import { cellFormBootstrapPath } from "@/lib/cell-api";
 import { authFetch } from "@/lib/client-auth";
@@ -90,6 +93,7 @@ type Cell = {
   locked_start_slot?: number | string | null;
   locked_duration_min?: number | string | null;
   headcount?: number | null;
+  require_tiers?: boolean;
   tier_counts?: Partial<TierCounts> | null;
   tier_pools?: Partial<Record<"PRIMARY" | "SECONDARY" | "TERTIARY", Array<string | number>>> | null;
   eligible_participants?: unknown[] | null;
@@ -540,6 +544,8 @@ export default function EditCellDialog({
   const [allowOverstaffing, setAllowOverstaffing] = React.useState(false);
   const [gridAllowsOverstaffing, setGridAllowsOverstaffing] = React.useState(true);
   const [gridTierEnabled, setGridTierEnabled] = React.useState(true);
+  const [requireTiers, setRequireTiers] = React.useState(true);
+  const usingTiers = gridTierEnabled && requireTiers;
   const [globalUnitMode, setGlobalUnitMode] = React.useState<"AND" | "OR">("AND");
   const [unitModeOverride, setUnitModeOverride] = React.useState(false);
   const [initialStaffGroupsSerialized, setInitialStaffGroupsSerialized] = React.useState("[]");
@@ -552,10 +558,10 @@ export default function EditCellDialog({
   const splitSliderRef = React.useRef<HTMLDivElement | null>(null);
   const inferredHeadcount = React.useMemo(
     () =>
-      gridTierEnabled
+      usingTiers
         ? TIERS.reduce((sum, tier) => sum + Math.max(0, Number(tierCounts[tier] || 0)), 0)
         : Math.max(0, Number(tierCounts.PRIMARY || 0)),
-    [gridTierEnabled, tierCounts]
+    [usingTiers, tierCounts]
   );
   const participantMap = React.useMemo(
     () => Object.fromEntries(participants.map((p) => [String(p.id), p])) as Record<string, Participant>,
@@ -569,7 +575,7 @@ export default function EditCellDialog({
     return caps;
   }, [participants]);
   const setTierCountsClamped = React.useCallback((next: TierCounts) => {
-    if (!gridTierEnabled) {
+    if (!usingTiers) {
       const cap = Math.max(1, participants.length);
       setTierCounts({
         PRIMARY: clampInt(next.PRIMARY || 0, 0, cap),
@@ -583,7 +589,7 @@ export default function EditCellDialog({
       SECONDARY: clampInt(next.SECONDARY || 0, 0, participantTierCaps.SECONDARY),
       TERTIARY: clampInt(next.TERTIARY || 0, 0, participantTierCaps.TERTIARY),
     });
-  }, [gridTierEnabled, participantTierCaps, participants.length]);
+  }, [usingTiers, participantTierCaps, participants.length]);
   const unitNameById = React.useMemo(
     () =>
       Object.fromEntries(
@@ -706,7 +712,7 @@ export default function EditCellDialog({
   }, [canShowMultiDayToggle, multiDayEnabled]);
 
   React.useEffect(() => {
-    if (!gridTierEnabled) {
+    if (!usingTiers) {
       const cap = Math.max(1, participants.length);
       setTierCounts((prev) => ({
         PRIMARY: clampInt(prev.PRIMARY || 0, 0, cap),
@@ -720,7 +726,7 @@ export default function EditCellDialog({
       SECONDARY: clampInt(prev.SECONDARY || 0, 0, participantTierCaps.SECONDARY),
       TERTIARY: clampInt(prev.TERTIARY || 0, 0, participantTierCaps.TERTIARY),
     }));
-  }, [gridTierEnabled, participantTierCaps, participants.length]);
+  }, [usingTiers, participantTierCaps, participants.length]);
 
   React.useEffect(() => {
     if (maxDurationCellsAllowed == null) return;
@@ -736,7 +742,8 @@ export default function EditCellDialog({
       setEqualSplit(false);
       setSplitOrderFlexible(false);
     }
-    const targetDays = clampInt(requiredSplitDays, 2, Math.max(2, maxSplitByDuration));
+    // Capacity sets a minimum, not an exact split count. Preserve valid choices.
+    const targetDays = clampInt(Math.max(splitDays, requiredSplitDays), 2, Math.max(2, maxSplitByDuration));
     if (splitDays !== targetDays) {
       setSplitDays(targetDays);
     }
@@ -899,7 +906,7 @@ export default function EditCellDialog({
         setName(stripBundleSuffix(baseCell.name) || "");
         setDescription(baseCell.description || "");
         setQuantity(Math.max(1, Number(baseCell.quantity) || 1));
-        setTimeRangeId(baseCell.time_range != null ? String(baseCell.time_range) : "");
+        setTimeRangeId(readCellTimeRangeId(baseCell));
         setColorHex((baseCell.colorHex || baseCell.color_hex || null) as string | null);
         setAllowOverstaffing(Boolean(baseCell.allow_overstaffing));
         setCellMin(gridCellMin);
@@ -915,6 +922,7 @@ export default function EditCellDialog({
         const tierEnabled = bootstrap.participantTiersEnabled || baseCell.participant_tiers_enabled === true;
         setGridAllowsOverstaffing(overstaffingEnabled);
         setGridTierEnabled(tierEnabled);
+        setRequireTiers(baseCell.require_tiers !== false);
         const defaultUnitMode = readDefaultUnitMode(gridConfig);
         const savedBundleMode = String(
           baseCell.bundle_mode ?? bootstrap.raw.bundle_mode ?? bootstrap.options.bundle_mode ?? "",
@@ -1039,7 +1047,7 @@ export default function EditCellDialog({
           baseCell.headcount ?? bootstrap.raw.headcount ?? bootstrap.options.headcount ?? 1,
         ) || 1);
         const nextTierTotal = TIERS.reduce((sum, tier) => sum + nextTierCounts[tier], 0);
-        if (tierEnabled) {
+        if (tierEnabled && baseCell.require_tiers !== false) {
           if (nextTierTotal < 1) nextTierCounts.PRIMARY = resolvedHeadcount;
           setTierCounts(nextTierCounts);
           setTierPools({
@@ -1130,9 +1138,9 @@ export default function EditCellDialog({
   const unitsStepReady = !bundleSetsError;
   const staffingError = buildStaffingError(
     t,
-    gridTierEnabled,
+    usingTiers,
     tierCounts,
-    tierPools,
+    usingTiers ? getActiveTierPools(tierCounts, tierPools) : tierPools,
     staffGroups,
     availableStaffGroups,
     participantMap,
@@ -1422,11 +1430,11 @@ export default function EditCellDialog({
       const fallbackSeriesCells = cell.seriesCells?.length ? cell.seriesCells : [cell];
       const seriesCells = seriesCellsSnapshot.length > 0 ? seriesCellsSnapshot : fallbackSeriesCells;
       const splitOrderFlexibleValue = multiDayEnabled ? splitOrderFlexible : false;
-      const normalizedTierCounts: TierCounts = gridTierEnabled
+      const normalizedTierCounts: TierCounts = usingTiers
         ? tierCounts
         : { PRIMARY: inferredHeadcount, SECONDARY: 0, TERTIARY: 0 };
-      const normalizedTierPools: TierPools = gridTierEnabled
-        ? tierPools
+      const normalizedTierPools: TierPools = usingTiers
+        ? getActiveTierPools(tierCounts, tierPools)
         : {
             PRIMARY: Array.from(new Set((tierPools.PRIMARY || []).map(String))).sort(),
             SECONDARY: [],
@@ -1447,11 +1455,12 @@ export default function EditCellDialog({
         time_range_config: timeRangeId ? { id: Number(timeRangeId) } : null,
         colorHex: colorHex ?? null,
         headcount: inferredHeadcount,
+        require_tiers: requireTiers,
         allow_overstaffing: gridAllowsOverstaffing ? allowOverstaffing : null,
         unit_mode_override: unitModeOverride,
         bundle_mode: effectiveUnitMode,
       };
-      if (gridTierEnabled) {
+      if (usingTiers) {
         basePayload.tier_counts = normalizedTierCounts;
         basePayload.tier_pools = normalizedTierPools;
         basePayload.participant_tier_config = { counts: normalizedTierCounts, pools: normalizedTierPools };
@@ -1993,9 +2002,19 @@ export default function EditCellDialog({
                   </label>
                 </div>
               )}
+                {gridTierEnabled && <label className="mb-3 flex items-center gap-2">
+                  <input type="checkbox" role="switch" checked={requireTiers} onChange={(event) => {
+                    const enabled = event.target.checked;
+                    const next = convertStaffingTierMode(enabled, tierCounts, tierPools, participants);
+                    setRequireTiers(enabled);
+                    setTierCounts(next.counts);
+                    setTierPools(next.pools);
+                  }} />
+                  {t("cell_staffing.require_tiers")}
+                </label>}
                 <CellStaffingEditor
                   participants={participants}
-                  tierEnabled={gridTierEnabled}
+                  tierEnabled={usingTiers}
                   tierCounts={tierCounts}
                   onTierCountsChange={setTierCountsClamped}
                   tierPools={tierPools}

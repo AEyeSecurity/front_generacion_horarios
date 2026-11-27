@@ -54,6 +54,15 @@ export const readBootstrapEntityIds = (value: unknown): string[] =>
     ? Array.from(new Set(value.map(readBootstrapEntityId).filter((id): id is string => Boolean(id)))).sort()
     : [];
 
+export function readCellTimeRangeId(cell: unknown): string {
+  if (!isRecord(cell)) return "";
+  for (const candidate of [cell.time_range, cell.time_range_id, cell.time_range_config]) {
+    const id = readBootstrapEntityId(candidate);
+    if (id) return id;
+  }
+  return "";
+}
+
 export type CellFormBootstrap = {
   raw: UnknownRecord;
   options: UnknownRecord;
@@ -105,7 +114,7 @@ export function normalizeCellFormBootstrap(payload: unknown): CellFormBootstrap 
     cell: isRecord(cellCandidate) ? cellCandidate : null,
     seriesCells: readList(sources, ["series_cells", "seriesCells"])
       .filter(isRecord),
-    participants: tieredParticipants.length > 0 ? tieredParticipants : flatParticipants,
+    participants: Array.from(new Map([...flatParticipants, ...tieredParticipants].map((p) => [String(p.id), p])).values()),
     categories: readList(sources, ["categories", "category_options"])
       .filter(isRecord),
     units: readList(sources, ["units", "unit_options"])

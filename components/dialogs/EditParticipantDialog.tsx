@@ -52,6 +52,7 @@ export default function EditParticipantDialog({
 }) {
   const { t, locale } = useI18n();
   const isSupervisor = role === "supervisor";
+  const [slotMinutes, setSlotMinutes] = React.useState(30);
   const [tierEnabled, setTierEnabled] = React.useState(true);
   const [name, setName] = React.useState("");
   const [surname, setSurname] = React.useState("");
@@ -92,6 +93,7 @@ export default function EditParticipantDialog({
         });
         if (!active) return;
         setTierEnabled(readGridTierEnabled(data, true));
+        setSlotMinutes(Number(data.cell_size_min) || 30);
       } catch {
         if (active) setTierEnabled(true);
       }
@@ -120,6 +122,10 @@ export default function EditParticipantDialog({
       return;
     }
 
+    if ([minParsed, maxParsed].some((v) => typeof v === "number" && Math.abs(v * 60 / slotMinutes - Math.round(v * 60 / slotMinutes)) > 1e-7)) {
+      setErr(t("grid_settings.hours_slot_alignment", { minutes: slotMinutes }));
+      return;
+    }
     setSaving(true);
     setErr(null);
     try {
@@ -212,7 +218,7 @@ export default function EditParticipantDialog({
                 <input
                   type="number"
                   min={0}
-                  step="0.5"
+                  step={slotMinutes / 60}
                   className="w-full border rounded px-3 py-2 text-sm"
                   value={minHours}
                   onChange={(e) => setMinHours(e.target.value)}
@@ -223,7 +229,7 @@ export default function EditParticipantDialog({
                 <input
                   type="number"
                   min={0}
-                  step="0.5"
+                  step={slotMinutes / 60}
                   className="w-full border rounded px-3 py-2 text-sm"
                   value={maxHours}
                   onChange={(e) => setMaxHours(e.target.value)}

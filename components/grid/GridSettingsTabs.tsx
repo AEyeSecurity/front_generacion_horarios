@@ -16,9 +16,7 @@ import {
   Users2,
   type LucideIcon,
 } from "lucide-react";
-import { OBJECTIVE_WEIGHT_DEFAULTS, TIER_KEYS } from "@/lib/grid-solver-settings";
 import { useI18n } from "@/lib/use-i18n";
-import { readGridTierEnabled } from "@/lib/grid-tier";
 import {
   fetchGridResource,
   invalidateGridResource,
@@ -26,6 +24,7 @@ import {
   primeGridResource,
 } from "@/lib/screen-context";
 import { normalizeAllowedCellSizesFromConfig } from "@/lib/grid-config";
+import GridSchedulingRulesForm from "@/components/grid/GridSchedulingRulesForm";
 import GridSolverSettingsForm from "@/components/grid/GridSolverSettingsForm";
 import { invalidatePlacementPreviewCacheForGrid } from "@/components/grid/SolveOverlay";
 import {
@@ -44,12 +43,6 @@ import {
 } from "@/components/ui/sheet";
 
 type SectionId = "main" | "schedule" | "solver" | "units" | "danger";
-type TierKey = (typeof TIER_KEYS)[number];
-const TIER_LABEL_KEYS = {
-  PRIMARY: "tier.primary",
-  SECONDARY: "tier.secondary",
-  TERTIARY: "tier.tertiary",
-} as const;
 type OrganizationType = "school" | "work" | "gym" | "private_tutor" | "event" | "other" | "";
 type UnitNature = "audience" | "internal" | "none" | "space" | "";
 type TimeWindowMode = "SOFT" | "HARD";
@@ -116,20 +109,6 @@ type DraftStructurePreviewResponse = {
   token?: string;
 };
 
-type PriorityState = {
-  p1: number;
-  p2: number;
-  p3: number;
-  p4: number;
-  p5: number;
-  p6: number;
-  p9: number;
-  p10: number;
-  p11: number;
-  nonPreferred: number;
-  impossible: number;
-};
-
 type SectionOption = {
   id: SectionId;
   label: string;
@@ -137,16 +116,6 @@ type SectionOption = {
   icon: LucideIcon;
 };
 
-const DAY_KEYS: DayHeatmapKey[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const DAY_KEY_TO_INDEX: Record<DayHeatmapKey, number> = {
-  Mon: 0,
-  Tue: 1,
-  Wed: 2,
-  Thu: 3,
-  Fri: 4,
-  Sat: 5,
-  Sun: 6,
-};
 const DAY_INDEX_TO_KEY: Record<number, DayHeatmapKey> = {
   0: "Mon",
   1: "Tue",
@@ -174,23 +143,6 @@ const DAY_CODE_TO_INDEX: Record<string, number> = {
   SAT: 5,
   SUN: 6,
 };
-function clamp(value: number, min: number, max: number) {
-  return Math.max(min, Math.min(max, value));
-}
-
-function round2(value: number): number {
-  return Math.round(value * 100) / 100;
-}
-
-function parseFiniteNumber(input: unknown): number | undefined {
-  if (typeof input === "number" && Number.isFinite(input)) return input;
-  if (typeof input === "string" && input.trim() !== "") {
-    const parsed = Number(input);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return undefined;
-}
-
 function normalizeTime(value: string | null | undefined, fallback = "08:00"): string {
   if (!value) return fallback;
   const raw = String(value).trim();
@@ -318,386 +270,6 @@ function formatUnknownValue(value: unknown): string {
 function formatImpactItems(items: unknown[], fallback: string): string[] {
   if (items.length === 0) return [];
   return items.map((item) => formatUnknownValue(item) || fallback);
-}
-
-function mapWeightToPriority(weight: number, min: number, max: number): number {
-  if (max <= min) return 5;
-  const ratio = (weight - min) / (max - min);
-  return clamp(Math.round(ratio * 9 + 1), 1, 10);
-}
-
-function mapPriorityToWeight(priority: number, min: number, max: number): number {
-  if (max <= min) return min;
-  const ratio = (clamp(priority, 1, 10) - 1) / 9;
-  return round2(min + ratio * (max - min));
-}
-
-function mapCostToPriority(cost: number, min: number, max: number): number {
-  return mapWeightToPriority(cost, min, max);
-}
-
-function mapPriorityToCost(priority: number, min: number, max: number): number {
-  return Math.round(mapPriorityToWeight(priority, min, max));
-}
-
-function parseTierRecord(input: unknown): Record<TierKey, string> | null {
-  if (!input || typeof input !== "object") return null;
-  const record = input as Record<string, unknown>;
-  const out = {} as Record<TierKey, string>;
-  for (const tier of TIER_KEYS) {
-    const parsed = parseFiniteNumber(record[tier]);
-    if (parsed === undefined || parsed < 0) return null;
-    out[tier] = String(parsed);
-  }
-  return out;
-}
-
-function emptyTierRecord(): Record<TierKey, string> {
-  return { PRIMARY: "", SECONDARY: "", TERTIARY: "" };
-}
-
-function parseTierForSave(
-  enabled: boolean,
-  values: Record<TierKey, string>,
-  messages: { required: string; nonNegative: string },
-): { value?: Record<TierKey, number>; error?: string } {
-  if (!enabled) return {};
-  const trimmed = TIER_KEYS.map((tier) => values[tier].trim());
-  const hasAny = trimmed.some((value) => value !== "");
-  if (!hasAny) return {};
-  if (trimmed.some((value) => value === "")) {
-    return { error: messages.required };
-  }
-  const output = {} as Record<TierKey, number>;
-  for (const tier of TIER_KEYS) {
-    const parsed = parseFiniteNumber(values[tier]);
-    if (parsed === undefined || parsed < 0) {
-      return { error: messages.nonNegative };
-    }
-    output[tier] = parsed;
-  }
-  return { value: output };
-}
-
-function buildSmoothPath(points: Array<{ x: number; y: number }>): string {
-  if (points.length === 0) return "";
-  if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
-
-  let path = `M ${points[0].x} ${points[0].y}`;
-  for (let i = 0; i < points.length - 1; i += 1) {
-    const p0 = i > 0 ? points[i - 1] : points[i];
-    const p1 = points[i];
-    const p2 = points[i + 1];
-    const p3 = i < points.length - 2 ? points[i + 2] : points[i + 1];
-
-    const cp1x = p1.x + (p2.x - p0.x) / 6;
-    const cp1y = p1.y + (p2.y - p0.y) / 6;
-    const cp2x = p2.x - (p3.x - p1.x) / 6;
-    const cp2y = p2.y - (p3.y - p1.y) / 6;
-    path += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2.x} ${p2.y}`;
-  }
-  return path;
-}
-
-function DayHeatmapChart({
-  dayKeys,
-  values,
-  getDayLabel,
-  onChange,
-}: {
-  dayKeys: DayHeatmapKey[];
-  values: DayHeatmapValues;
-  getDayLabel: (dayKey: DayHeatmapKey) => string;
-  onChange: (dayKey: DayHeatmapKey, nextValue: 1 | 2 | 3) => void;
-}) {
-  const svgRef = useRef<SVGSVGElement | null>(null);
-  const [activeDay, setActiveDay] = useState<DayHeatmapKey | null>(null);
-
-  const width = 760;
-  const height = 320;
-  const plotLeft = 104;
-  const plotRight = 22;
-  const plotTop = 22;
-  const plotBottom = 62;
-  const plotWidth = width - plotLeft - plotRight;
-  const plotHeight = height - plotTop - plotBottom;
-
-  const yForValue = useCallback(
-    (value: 1 | 2 | 3) => plotTop + ((3 - value) / 2) * plotHeight,
-    [plotHeight, plotTop],
-  );
-
-  const points = useMemo(
-    () =>
-      dayKeys.map((dayKey, index) => {
-        const x =
-          dayKeys.length <= 1
-            ? plotLeft + plotWidth / 2
-            : plotLeft + (index * plotWidth) / Math.max(1, dayKeys.length - 1);
-        const y = yForValue(values[dayKey]);
-        return { dayKey, x, y };
-      }),
-    [dayKeys, plotLeft, plotWidth, values, yForValue],
-  );
-
-  const pathD = useMemo(() => buildSmoothPath(points), [points]);
-
-  const valueFromClientY = useCallback(
-    (clientY: number): 1 | 2 | 3 => {
-      const svg = svgRef.current;
-      if (!svg) return 1;
-      const rect = svg.getBoundingClientRect();
-      if (rect.height <= 0) return 1;
-      const localY = ((clientY - rect.top) / rect.height) * height;
-      const clampedY = clamp(localY, plotTop, plotTop + plotHeight);
-      const ratio = 1 - (clampedY - plotTop) / plotHeight;
-      const raw = 1 + ratio * 2;
-      if (raw < 1.5) return 1;
-      if (raw < 2.5) return 2;
-      return 3;
-    },
-    [height, plotHeight, plotTop],
-  );
-
-  useEffect(() => {
-    if (!activeDay) return;
-    const onMove = (event: PointerEvent) => {
-      onChange(activeDay, valueFromClientY(event.clientY));
-    };
-    const onEnd = () => setActiveDay(null);
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onEnd);
-    window.addEventListener("pointercancel", onEnd);
-    return () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onEnd);
-      window.removeEventListener("pointercancel", onEnd);
-    };
-  }, [activeDay, onChange, valueFromClientY]);
-
-  if (dayKeys.length === 0) return null;
-
-  return (
-    <svg
-      ref={svgRef}
-      viewBox={`0 0 ${width} ${height}`}
-      className="h-[320px] w-full rounded border bg-white select-none"
-    >
-      <g>
-        <rect x={22} y={plotTop} width={22} height={plotHeight / 3} fill="#ef4444" />
-        <rect x={22} y={plotTop + plotHeight / 3} width={22} height={plotHeight / 3} fill="#facc15" />
-        <rect x={22} y={plotTop + (2 * plotHeight) / 3} width={22} height={plotHeight / 3} fill="#22c55e" />
-        <rect x={22} y={plotTop} width={22} height={plotHeight} fill="none" stroke="#111827" strokeWidth={2} />
-        {[3, 2, 1].map((v) => (
-          <text
-            key={`heatmap-y-${v}`}
-            x={10}
-            y={yForValue(v as 1 | 2 | 3) + 4}
-            fontSize={14}
-            fill="#374151"
-            textAnchor="end"
-          >
-            {v}
-          </text>
-        ))}
-      </g>
-
-      {[2, 3].map((v) => (
-        <line
-          key={`heatmap-guide-${v}`}
-          x1={plotLeft}
-          x2={width - plotRight}
-          y1={yForValue(v as 1 | 2 | 3)}
-          y2={yForValue(v as 1 | 2 | 3)}
-          stroke="#9ca3af"
-          strokeWidth={1}
-        />
-      ))}
-
-      {pathD ? <path d={pathD} fill="none" stroke="#111827" strokeWidth={4} strokeLinecap="round" /> : null}
-
-      {points.map((point) => (
-        <g key={point.dayKey}>
-          <circle cx={point.x} cy={point.y} r={6} fill="#111827" />
-          <circle cx={point.x} cy={point.y} r={4} fill="#ffffff" />
-          <circle
-            cx={point.x}
-            cy={point.y}
-            r={16}
-            fill="transparent"
-            style={{ cursor: "ns-resize" }}
-            onPointerDown={(event) => {
-              event.preventDefault();
-              setActiveDay(point.dayKey);
-              onChange(point.dayKey, valueFromClientY(event.clientY));
-            }}
-            onClick={(event) => {
-              event.preventDefault();
-              onChange(point.dayKey, valueFromClientY(event.clientY));
-            }}
-          />
-          <text x={point.x} y={height - 14} fontSize={14} fill="#111827" textAnchor="middle">
-            {getDayLabel(point.dayKey)}
-          </text>
-        </g>
-      ))}
-    </svg>
-  );
-}
-
-function BooleanOption({
-  title,
-  help,
-  value,
-  onChange,
-}: {
-  title: string;
-  help: string;
-  value: boolean;
-  onChange: (value: boolean) => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <div className="rounded-md border p-4">
-      <div className="text-sm font-medium">{title}</div>
-      <p className="mt-1 text-xs text-gray-600">{help}</p>
-      <label className="mt-3 inline-flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={value} onChange={(event) => onChange(event.target.checked)} />
-        <span>{value ? t("common.enabled") : t("common.disabled")}</span>
-      </label>
-    </div>
-  );
-}
-
-function NumberOption({
-  title,
-  help,
-  enabled,
-  onEnabledChange,
-  value,
-  onValueChange,
-  min,
-  max,
-  step = 0.1,
-  placeholder,
-}: {
-  title: string;
-  help: string;
-  enabled: boolean;
-  onEnabledChange: (value: boolean) => void;
-  value: string;
-  onValueChange: (value: string) => void;
-  min?: number;
-  max?: number;
-  step?: number;
-  placeholder?: string;
-}) {
-  const { t } = useI18n();
-  return (
-    <div className="rounded-md border p-4">
-      <div className="text-sm font-medium">{title}</div>
-      <p className="mt-1 text-xs text-gray-600">{help}</p>
-      <label className="mt-3 inline-flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={enabled} onChange={(event) => onEnabledChange(event.target.checked)} />
-        <span>{enabled ? t("common.enabled") : t("common.disabled")}</span>
-      </label>
-      <input
-        type="number"
-        className="mt-3 w-full rounded-md border px-3 py-2 text-sm disabled:bg-gray-50"
-        disabled={!enabled}
-        value={value}
-        onChange={(event) => onValueChange(event.target.value)}
-        min={min}
-        max={max}
-        step={step}
-        placeholder={placeholder}
-      />
-    </div>
-  );
-}
-
-function TierInputs({
-  title,
-  help,
-  enabled,
-  onEnabledChange,
-  values,
-  onValuesChange,
-}: {
-  title: string;
-  help: string;
-  enabled: boolean;
-  onEnabledChange: (value: boolean) => void;
-  values: Record<TierKey, string>;
-  onValuesChange: (next: Record<TierKey, string>) => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <div className="rounded-md border p-4">
-      <div className="text-sm font-medium">{title}</div>
-      <p className="mt-1 text-xs text-gray-600">{help}</p>
-      <label className="mt-3 inline-flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={enabled} onChange={(event) => onEnabledChange(event.target.checked)} />
-        <span>{enabled ? t("common.enabled") : t("common.disabled")}</span>
-      </label>
-      <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
-        {TIER_KEYS.map((tier) => (
-          <div key={tier}>
-            <label className="mb-1 block text-xs text-gray-500">{t(TIER_LABEL_KEYS[tier])}</label>
-            <input
-              type="number"
-              min={0}
-              step={0.1}
-              disabled={!enabled}
-              value={values[tier]}
-              onChange={(event) => onValuesChange({ ...values, [tier]: event.target.value })}
-              className="w-full rounded-md border px-3 py-2 text-sm disabled:bg-gray-50"
-            />
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function PrioritySlider({
-  title,
-  help,
-  value,
-  min = 1,
-  max = 10,
-  onChange,
-  hint,
-}: {
-  title: string;
-  help: string;
-  value: number;
-  min?: number;
-  max?: number;
-  onChange: (value: number) => void;
-  hint?: string;
-}) {
-  return (
-    <div className="rounded-md border p-4">
-      <div className="flex items-center justify-between gap-3">
-        <div className="text-sm font-medium">{title}</div>
-        <div className="text-xs font-semibold text-gray-700">
-          {value}/{max}
-        </div>
-      </div>
-      <p className="mt-1 text-xs text-gray-600">{help}</p>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={1}
-        value={value}
-        onChange={(event) => onChange(clamp(Number(event.target.value), min, max))}
-        className="mt-3 w-full"
-      />
-      {hint ? <p className="mt-2 text-xs text-gray-500">{hint}</p> : null}
-    </div>
-  );
 }
 
 function SettingsSectionCard({
@@ -882,8 +454,6 @@ export default function GridSettingsTabs({
   const [principalSaving, setPrincipalSaving] = useState(false);
   const [schedulePreviewing, setSchedulePreviewing] = useState(false);
   const [scheduleApplying, setScheduleApplying] = useState(false);
-  const [solverSaving, setSolverSaving] = useState(false);
-  const [participantsSaving, setParticipantsSaving] = useState(false);
   const [tabError, setTabError] = useState<string | null>(null);
   const [tabSaved, setTabSaved] = useState<string | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -900,7 +470,6 @@ export default function GridSettingsTabs({
   const [dayEnd, setDayEnd] = useState("20:00");
   const [cellSizeMin, setCellSizeMin] = useState(60);
   const [allowedCellSizes, setAllowedCellSizes] = useState<number[]>([]);
-  const [allowOverstaffing, setAllowOverstaffing] = useState(false);
   const [timeWindowMode, setTimeWindowMode] = useState<TimeWindowMode>("SOFT");
   const [timezone, setTimezone] = useState<string | null>(null);
   const [draftStructurePreview, setDraftStructurePreview] = useState<DraftStructurePreviewResponse | null>(null);
@@ -916,48 +485,8 @@ export default function GridSettingsTabs({
   const initialDayStartRef = useRef("08:00");
   const initialDayEndRef = useRef("20:00");
   const initialCellSizeMinRef = useRef(60);
-  const initialAllowOverstaffingRef = useRef(false);
   const initialTimeWindowModeRef = useRef<TimeWindowMode>("SOFT");
   const persistedGridNameRef = useRef("");
-
-  const [priorities, setPriorities] = useState<PriorityState>({
-    p1: 5,
-    p2: 5,
-    p3: 5,
-    p4: 5,
-    p5: 5,
-    p6: 5,
-    p9: 5,
-    p10: 3,
-    p11: 5,
-    nonPreferred: 5,
-    impossible: 5,
-  });
-
-  const [unitNoOverlapEnabled, setUnitNoOverlapEnabled] = useState(true);
-  const [unitMaxHoursDayEnabled, setUnitMaxHoursDayEnabled] = useState(false);
-  const [unitMaxHoursDay, setUnitMaxHoursDay] = useState("");
-  const [softWindowEnabled, setSoftWindowEnabled] = useState(false);
-  const [softWindowBaseCostEnabled, setSoftWindowBaseCostEnabled] = useState(false);
-  const [softWindowBaseCost, setSoftWindowBaseCost] = useState("500");
-  const [lexicographicAvailability, setLexicographicAvailability] = useState(false);
-  const [stabilityWeightEnabled, setStabilityWeightEnabled] = useState(false);
-  const [stabilityWeight, setStabilityWeight] = useState("0");
-
-  const [tiersEnabled, setTiersEnabled] = useState(true);
-  const [maxHoursDayByTierEnabled, setMaxHoursDayByTierEnabled] = useState(false);
-  const [maxHoursWeekByTierEnabled, setMaxHoursWeekByTierEnabled] = useState(false);
-  const [minHoursWeekByTierEnabled, setMinHoursWeekByTierEnabled] = useState(false);
-  const [minCellsWeekByTierEnabled, setMinCellsWeekByTierEnabled] = useState(false);
-  const [maxHoursDayByTier, setMaxHoursDayByTier] = useState<Record<TierKey, string>>(emptyTierRecord());
-  const [maxHoursWeekByTier, setMaxHoursWeekByTier] = useState<Record<TierKey, string>>(emptyTierRecord());
-  const [minHoursWeekByTier, setMinHoursWeekByTier] = useState<Record<TierKey, string>>(emptyTierRecord());
-  const [minCellsWeekByTier, setMinCellsWeekByTier] = useState<Record<TierKey, string>>(emptyTierRecord());
-  const [minRestHoursEnabled, setMinRestHoursEnabled] = useState(false);
-  const [minRestHours, setMinRestHours] = useState("");
-  const [minHoursWeekHard, setMinHoursWeekHard] = useState(false);
-  const [minHoursWeekWeightEnabled, setMinHoursWeekWeightEnabled] = useState(false);
-  const [minHoursWeekWeight, setMinHoursWeekWeight] = useState("");
 
   const [dayHeatmapValues, setDayHeatmapValues] = useState<DayHeatmapValues>({
     Mon: 1,
@@ -969,8 +498,6 @@ export default function GridSettingsTabs({
     Sun: 1,
   });
 
-  const solverOptionsRef = useRef<Record<string, unknown>>({});
-  const objectiveWeightsRef = useRef<Record<string, number>>({ ...OBJECTIVE_WEIGHT_DEFAULTS });
 
   const orgOptions = useMemo(
     () => [
@@ -1071,23 +598,6 @@ export default function GridSettingsTabs({
     setMobileSidebarOpen(false);
   }, []);
 
-  const enabledDayKeys = useMemo<DayHeatmapKey[]>(
-    () =>
-      DAY_KEYS.filter((dayKey) => {
-        const dayIndex = DAY_KEY_TO_INDEX[dayKey];
-        return daysEnabled.includes(dayIndex);
-      }),
-    [daysEnabled],
-  );
-
-  const heatmapUpgradeSum = useMemo(
-    () => enabledDayKeys.reduce((sum, dayKey) => sum + (dayHeatmapValues[dayKey] - 1), 0),
-    [dayHeatmapValues, enabledDayKeys],
-  );
-  const heatmapBudget = 2 + Math.floor((Math.max(0, enabledDayKeys.length - 1)) / 2);
-  const heatmapBudgetExceeded = heatmapUpgradeSum > heatmapBudget;
-  const heatmapBudgetRatio = heatmapBudget > 0 ? Math.min(1, heatmapUpgradeSum / heatmapBudget) : 0;
-
   const showRegenerationWarning = useMemo(
     () => organizationType !== initialOrganizationRef.current || unitNature !== initialUnitNatureRef.current,
     [organizationType, unitNature],
@@ -1104,10 +614,9 @@ export default function GridSettingsTabs({
       Number(cellSizeMin) !== Number(initialCellSizeMinRef.current),
     [cellSizeMin, dayEnd, dayStart, sortedDaysEnabled],
   );
-  const allowOverstaffingChanged = allowOverstaffing !== initialAllowOverstaffingRef.current;
   const timeWindowModeChanged = timeWindowMode !== initialTimeWindowModeRef.current;
   const unsupportedCellSize = !allowedCellSizes.includes(Number(cellSizeMin));
-  const scheduleSettingsChanged = draftStructureChanged || allowOverstaffingChanged || timeWindowModeChanged;
+  const scheduleSettingsChanged = draftStructureChanged || timeWindowModeChanged;
 
   const loadSettings = useCallback(async () => {
     setLoading(true);
@@ -1144,17 +653,14 @@ export default function GridSettingsTabs({
       const loadedCellSize = Number.isFinite(Number(data.cell_size_minutes ?? data.cell_size_min))
         ? Number(data.cell_size_minutes ?? data.cell_size_min)
         : 60;
-      const loadedAllowOverstaffing = Boolean(data.allow_overstaffing);
       const loadedTimeWindowMode = normalizeTimeWindowMode(data.time_window_mode);
       setDaysEnabled(loadedDays);
       setDayStart(loadedDayStart);
       setDayEnd(loadedDayEnd);
       setCellSizeMin(loadedCellSize);
       setAllowedCellSizes(normalizeAllowedCellSizes(data, loadedCellSize, configData));
-      setAllowOverstaffing(loadedAllowOverstaffing);
       setTimeWindowMode(loadedTimeWindowMode);
       setTimezone(data.timezone ?? null);
-      setTiersEnabled(readGridTierEnabled(data as Record<string, unknown>, true));
 
       initialOrganizationRef.current = org;
       initialUnitNatureRef.current = unit;
@@ -1162,109 +668,7 @@ export default function GridSettingsTabs({
       initialDayStartRef.current = loadedDayStart;
       initialDayEndRef.current = loadedDayEnd;
       initialCellSizeMinRef.current = loadedCellSize;
-      initialAllowOverstaffingRef.current = loadedAllowOverstaffing;
       initialTimeWindowModeRef.current = loadedTimeWindowMode;
-
-      const solverSource =
-        (data.solve_preference?.solver_params && typeof data.solve_preference.solver_params === "object"
-          ? data.solve_preference.solver_params
-          : null) ??
-        (data.solver_options && typeof data.solver_options === "object" ? data.solver_options : null) ??
-        (data.solver_params && typeof data.solver_params === "object" ? data.solver_params : null) ??
-        {};
-
-      const objectiveSourceRaw =
-        (data.solve_preference?.base_weights && typeof data.solve_preference.base_weights === "object"
-          ? data.solve_preference.base_weights
-          : null) ??
-        (data.objective_weights && typeof data.objective_weights === "object" ? data.objective_weights : null) ??
-        (data.base_weights && typeof data.base_weights === "object" ? data.base_weights : null) ??
-        {};
-
-      const objectiveSource: Record<string, number> = { ...OBJECTIVE_WEIGHT_DEFAULTS };
-      for (const [key, defaultValue] of Object.entries(OBJECTIVE_WEIGHT_DEFAULTS)) {
-        const parsed = parseFiniteNumber((objectiveSourceRaw as Record<string, unknown>)[key]);
-        objectiveSource[key] = parsed !== undefined ? parsed : defaultValue;
-      }
-
-      solverOptionsRef.current = { ...(solverSource as Record<string, unknown>) };
-      objectiveWeightsRef.current = objectiveSource;
-
-      setUnitNoOverlapEnabled(
-        typeof (solverSource as Record<string, unknown>).unit_nooverlap_enabled === "boolean"
-          ? Boolean((solverSource as Record<string, unknown>).unit_nooverlap_enabled)
-          : true,
-      );
-
-      const unitMaxHoursDayRaw = parseFiniteNumber((solverSource as Record<string, unknown>).unit_max_hours_day);
-      setUnitMaxHoursDayEnabled(unitMaxHoursDayRaw !== undefined);
-      setUnitMaxHoursDay(unitMaxHoursDayRaw !== undefined ? String(unitMaxHoursDayRaw) : "");
-
-      const softWindowEnabledRaw = (solverSource as Record<string, unknown>).soft_window_enabled;
-      setSoftWindowEnabled(typeof softWindowEnabledRaw === "boolean" ? softWindowEnabledRaw : false);
-      const softWindowBaseRaw = parseFiniteNumber((solverSource as Record<string, unknown>).soft_window_base_cost);
-      setSoftWindowBaseCostEnabled(softWindowBaseRaw !== undefined);
-      setSoftWindowBaseCost(String(softWindowBaseRaw ?? 500));
-
-      const lexicographicRaw = (solverSource as Record<string, unknown>).lexicographic_availability;
-      setLexicographicAvailability(typeof lexicographicRaw === "boolean" ? lexicographicRaw : false);
-
-      const stabilityRaw =
-        parseFiniteNumber((objectiveSourceRaw as Record<string, unknown>).stability_weight) ??
-        parseFiniteNumber((solverSource as Record<string, unknown>).stability_weight);
-      setStabilityWeightEnabled(stabilityRaw !== undefined);
-      setStabilityWeight(String(stabilityRaw ?? 0));
-
-      const maxDayByTier = parseTierRecord((solverSource as Record<string, unknown>).max_hours_day_by_tier);
-      const maxWeekByTier = parseTierRecord((solverSource as Record<string, unknown>).max_hours_week_by_tier);
-      const minWeekByTier = parseTierRecord((solverSource as Record<string, unknown>).min_hours_week_by_tier);
-      const minCellsByTier = parseTierRecord((solverSource as Record<string, unknown>).min_cells_week_by_tier);
-      setMaxHoursDayByTierEnabled(Boolean(maxDayByTier));
-      setMaxHoursWeekByTierEnabled(Boolean(maxWeekByTier));
-      setMinHoursWeekByTierEnabled(Boolean(minWeekByTier));
-      setMinCellsWeekByTierEnabled(Boolean(minCellsByTier));
-      setMaxHoursDayByTier(maxDayByTier ?? emptyTierRecord());
-      setMaxHoursWeekByTier(maxWeekByTier ?? emptyTierRecord());
-      setMinHoursWeekByTier(minWeekByTier ?? emptyTierRecord());
-      setMinCellsWeekByTier(minCellsByTier ?? emptyTierRecord());
-
-      const minRestRaw = parseFiniteNumber((solverSource as Record<string, unknown>).min_rest_hours);
-      setMinRestHoursEnabled(minRestRaw !== undefined);
-      setMinRestHours(minRestRaw !== undefined ? String(minRestRaw) : "");
-
-      const minHoursHardRaw = (solverSource as Record<string, unknown>).min_hours_week_hard;
-      setMinHoursWeekHard(typeof minHoursHardRaw === "boolean" ? minHoursHardRaw : false);
-
-      const minHoursWeightRaw = parseFiniteNumber((solverSource as Record<string, unknown>).min_hours_week_weight);
-      setMinHoursWeekWeightEnabled(minHoursWeightRaw !== undefined);
-      setMinHoursWeekWeight(minHoursWeightRaw !== undefined ? String(minHoursWeightRaw) : "");
-
-      const p1 = mapWeightToPriority(objectiveSource.weight_availability, 30, 150);
-      const p2 = mapWeightToPriority(objectiveSource.weight_participant_gap, 1, 20);
-      const p3 = mapWeightToPriority(objectiveSource.weight_participant_days, 0.5, 10);
-      const p4 = mapWeightToPriority(objectiveSource.weight_unit_gap, 1, 15);
-      const p5 = mapWeightToPriority(objectiveSource.weight_unit_days, 0.5, 8);
-      const p6 = mapWeightToPriority(objectiveSource.weight_soft_window, 0.2, 5);
-      const p9 = mapWeightToPriority(objectiveSource.weight_participant_daily_load_balance, 0.5, 8);
-      const p11 = mapWeightToPriority(objectiveSource.weight_participant_workload_equity, 0, 10);
-      const spread = Math.max(0, parseFiniteNumber(objectiveSource.weight_participant_day_spread) ?? 0);
-      const p10 = spread > 0 ? clamp(Math.round((spread / 6) * 2 + 3), 3, 5) : 3;
-
-      const nonPreferredCost = parseFiniteNumber((solverSource as Record<string, unknown>).non_preferred_cost) ?? 100;
-      const impossibleCost = parseFiniteNumber((solverSource as Record<string, unknown>).impossible_cost) ?? 10000;
-      setPriorities({
-        p1,
-        p2,
-        p3,
-        p4,
-        p5,
-        p6,
-        p9,
-        p10,
-        p11,
-        nonPreferred: mapCostToPriority(nonPreferredCost, 20, 200),
-        impossible: mapCostToPriority(impossibleCost, 2000, 20000),
-      });
 
       const normalizedHeatmap: DayHeatmapValues = {
         Mon: 1,
@@ -1316,20 +720,16 @@ export default function GridSettingsTabs({
 
   const patchScheduleGridSettings = useCallback(async () => {
     const payload: Record<string, unknown> = {};
-    if (allowOverstaffingChanged) payload.allow_overstaffing = allowOverstaffing;
     if (timeWindowModeChanged) payload.time_window_mode = timeWindowMode;
     if (Object.keys(payload).length === 0) return false;
 
     await patchGrid(payload, "grid_settings.save_principal_failed");
-    if (allowOverstaffingChanged) initialAllowOverstaffingRef.current = allowOverstaffing;
     if (timeWindowModeChanged) initialTimeWindowModeRef.current = timeWindowMode;
     invalidateGridScreenContext(gridId, "draft");
     invalidateGridScreenContext(gridId, "published");
     invalidatePlacementPreviewCacheForGrid(gridId);
     return true;
   }, [
-    allowOverstaffing,
-    allowOverstaffingChanged,
     gridId,
     patchGrid,
     timeWindowMode,
@@ -1453,7 +853,7 @@ export default function GridSettingsTabs({
       return;
     }
     if (!draftStructureChanged) {
-      if (!allowOverstaffingChanged && !timeWindowModeChanged) return;
+      if (!timeWindowModeChanged) return;
       setScheduleApplying(true);
       try {
         await patchScheduleGridSettings();
@@ -1495,164 +895,6 @@ export default function GridSettingsTabs({
       setSchedulePreviewing(false);
     }
   };
-
-  const buildObjectiveWeightPayload = useCallback(() => {
-    const next = { ...objectiveWeightsRef.current };
-    next.weight_availability = mapPriorityToWeight(priorities.p1, 30, 150);
-    next.weight_participant_gap = mapPriorityToWeight(priorities.p2, 1, 20);
-    const baseP3 = mapPriorityToWeight(priorities.p3, 0.5, 10);
-    next.weight_unit_gap = mapPriorityToWeight(priorities.p4, 1, 15);
-    next.weight_unit_days = mapPriorityToWeight(priorities.p5, 0.5, 8);
-    next.weight_soft_window = mapPriorityToWeight(priorities.p6, 0.2, 5);
-    next.weight_participant_daily_load_balance = mapPriorityToWeight(priorities.p9, 0.5, 8);
-    next.weight_participant_workload_equity = mapPriorityToWeight(priorities.p11, 0, 10);
-    const spreadBias = priorities.p10 > 3 ? (priorities.p10 - 3) / 2 : 0;
-    const clusterBias = priorities.p10 < 3 ? (3 - priorities.p10) / 2 : 0;
-    next.weight_participant_day_spread = round2(spreadBias * 6);
-    next.weight_participant_days = round2(clamp(baseP3 * (1 + clusterBias * 1.5 - spreadBias * 0.5), 0.5, 10));
-    return next;
-  }, [priorities]);
-
-  const buildSolverOptionsPayload = useCallback(() => {
-    const next = { ...solverOptionsRef.current };
-    next.unit_nooverlap_enabled = unitNoOverlapEnabled;
-    next.soft_window_enabled = softWindowEnabled;
-    next.lexicographic_availability = lexicographicAvailability;
-    next.non_preferred_cost = mapPriorityToCost(priorities.nonPreferred, 20, 200);
-    next.impossible_cost = mapPriorityToCost(priorities.impossible, 2000, 20000);
-
-    if (unitMaxHoursDayEnabled) {
-      const parsed = parseFiniteNumber(unitMaxHoursDay);
-      if (parsed !== undefined && parsed >= 0) {
-        next.unit_max_hours_day = parsed;
-      } else {
-        delete next.unit_max_hours_day;
-      }
-    } else {
-      delete next.unit_max_hours_day;
-    }
-
-    if (softWindowBaseCostEnabled) {
-      const parsed = parseFiniteNumber(softWindowBaseCost);
-      if (parsed !== undefined && parsed >= 0) {
-        next.soft_window_base_cost = parsed;
-      } else {
-        delete next.soft_window_base_cost;
-      }
-    } else {
-      delete next.soft_window_base_cost;
-    }
-
-    if (stabilityWeightEnabled) {
-      const parsed = parseFiniteNumber(stabilityWeight);
-      if (parsed !== undefined) {
-        next.stability_weight = clamp(parsed, 0, 100);
-      } else {
-        delete next.stability_weight;
-      }
-    } else {
-      delete next.stability_weight;
-    }
-
-    if (minRestHoursEnabled) {
-      const parsed = parseFiniteNumber(minRestHours);
-      if (parsed !== undefined && parsed >= 0) next.min_rest_hours = parsed;
-      else delete next.min_rest_hours;
-    } else {
-      delete next.min_rest_hours;
-    }
-
-    next.min_hours_week_hard = minHoursWeekHard;
-    if (minHoursWeekWeightEnabled) {
-      const parsed = parseFiniteNumber(minHoursWeekWeight);
-      if (parsed !== undefined && parsed >= 0) next.min_hours_week_weight = parsed;
-      else delete next.min_hours_week_weight;
-    } else {
-      delete next.min_hours_week_weight;
-    }
-    return next;
-  }, [
-    lexicographicAvailability,
-    minHoursWeekHard,
-    minHoursWeekWeight,
-    minHoursWeekWeightEnabled,
-    minRestHours,
-    minRestHoursEnabled,
-    priorities.impossible,
-    priorities.nonPreferred,
-    softWindowBaseCost,
-    softWindowBaseCostEnabled,
-    softWindowEnabled,
-    stabilityWeight,
-    stabilityWeightEnabled,
-    unitMaxHoursDay,
-    unitMaxHoursDayEnabled,
-    unitNoOverlapEnabled,
-  ]);
-
-  const mergeTierPayload = useCallback(
-    (solverPayload: Record<string, unknown>) => {
-      const parseTierSetting = (enabled: boolean, values: Record<TierKey, string>, label: string) =>
-        parseTierForSave(enabled, values, {
-          required: tt(
-            "grid_solver_settings.tier_values_required",
-            "{label}: complete all tier values after filling in this setting.",
-            { label },
-          ),
-          nonNegative: tt(
-            "grid_solver_settings.tier_values_non_negative",
-            "{label}: values must be valid non-negative numbers.",
-            { label },
-          ),
-        });
-
-      const maxDayParsed = parseTierSetting(
-        maxHoursDayByTierEnabled,
-        maxHoursDayByTier,
-        tt("grid_settings.max_hours_day_by_tier", "Max hours per day by tier"),
-      );
-      if (maxDayParsed.error) return { error: maxDayParsed.error };
-      const maxWeekParsed = parseTierSetting(
-        maxHoursWeekByTierEnabled,
-        maxHoursWeekByTier,
-        tt("grid_settings.max_hours_week_by_tier", "Max hours per week by tier"),
-      );
-      if (maxWeekParsed.error) return { error: maxWeekParsed.error };
-      const minWeekParsed = parseTierSetting(
-        minHoursWeekByTierEnabled,
-        minHoursWeekByTier,
-        tt("grid_settings.min_hours_week_by_tier", "Min hours per week by tier"),
-      );
-      if (minWeekParsed.error) return { error: minWeekParsed.error };
-      const minCellsParsed = parseTierSetting(
-        minCellsWeekByTierEnabled,
-        minCellsWeekByTier,
-        tt("grid_settings.min_cells_week_by_tier", "Min cells per week by tier"),
-      );
-      if (minCellsParsed.error) return { error: minCellsParsed.error };
-
-      if (maxDayParsed.value) solverPayload.max_hours_day_by_tier = maxDayParsed.value;
-      else delete solverPayload.max_hours_day_by_tier;
-      if (maxWeekParsed.value) solverPayload.max_hours_week_by_tier = maxWeekParsed.value;
-      else delete solverPayload.max_hours_week_by_tier;
-      if (minWeekParsed.value) solverPayload.min_hours_week_by_tier = minWeekParsed.value;
-      else delete solverPayload.min_hours_week_by_tier;
-      if (minCellsParsed.value) solverPayload.min_cells_week_by_tier = minCellsParsed.value;
-      else delete solverPayload.min_cells_week_by_tier;
-      return { payload: solverPayload };
-    },
-    [
-      maxHoursDayByTier,
-      maxHoursDayByTierEnabled,
-      maxHoursWeekByTier,
-      maxHoursWeekByTierEnabled,
-      minCellsWeekByTier,
-      minCellsWeekByTierEnabled,
-      minHoursWeekByTier,
-      minHoursWeekByTierEnabled,
-      tt,
-    ],
-  );
 
   const savePrincipal = async () => {
     setTabSaved(null);
@@ -1719,96 +961,6 @@ export default function GridSettingsTabs({
     }
   };
 
-  const saveSolver = async () => {
-    setTabSaved(null);
-    setTabError(null);
-    if (heatmapBudgetExceeded) {
-      const msg = tt(
-        "grid_settings.heatmap_budget_exceeded",
-        "Heatmap budget exceeded: {used}/{max}.",
-        { used: heatmapUpgradeSum, max: heatmapBudget },
-      );
-      setTabError(msg);
-      toast.error(msg);
-      return;
-    }
-
-    const solverPayload = buildSolverOptionsPayload();
-    const tierMerged = mergeTierPayload(solverPayload);
-    if (tierMerged.error) {
-      setTabError(tierMerged.error);
-      toast.error(tierMerged.error);
-      return;
-    }
-    const objectivePayload = buildObjectiveWeightPayload();
-    const dayHeatmapPayload: Record<string, number> = {};
-    for (const dayKey of enabledDayKeys) {
-      dayHeatmapPayload[String(DAY_KEY_TO_INDEX[dayKey])] = dayHeatmapValues[dayKey];
-    }
-
-    setSolverSaving(true);
-    try {
-      await patchGrid(
-        {
-          solver_options: tierMerged.payload,
-          objective_weights: objectivePayload,
-          solver_params: { ...(tierMerged.payload as Record<string, unknown>), ...objectivePayload },
-          day_heatmap: dayHeatmapPayload,
-        },
-        "grid_settings.save_solver_failed",
-      );
-      solverOptionsRef.current = { ...(tierMerged.payload as Record<string, unknown>) };
-      objectiveWeightsRef.current = { ...objectivePayload };
-      const msg = tt("grid_settings.saved", "Saved.");
-      setTabSaved(msg);
-      toast.success(msg);
-    } catch (error: unknown) {
-      const msg = normalizeApiError(error, tt("grid_settings.save_solver_failed", "Could not save solver settings."));
-      setTabError(msg);
-      toast.error(msg);
-    } finally {
-      setSolverSaving(false);
-    }
-  };
-
-  const saveParticipants = async () => {
-    setTabSaved(null);
-    setTabError(null);
-    const solverPayload = buildSolverOptionsPayload();
-    const tierMerged = mergeTierPayload(solverPayload);
-    if (tierMerged.error) {
-      setTabError(tierMerged.error);
-      toast.error(tierMerged.error);
-      return;
-    }
-
-    setParticipantsSaving(true);
-    try {
-      await patchGrid(
-        {
-          tiers_enabled: tiersEnabled,
-          solver_options: tierMerged.payload,
-          solver_params: {
-            ...(tierMerged.payload as Record<string, unknown>),
-            ...objectiveWeightsRef.current,
-          },
-        },
-        "grid_settings.save_participants_failed",
-      );
-      solverOptionsRef.current = { ...(tierMerged.payload as Record<string, unknown>) };
-      const msg = tt("grid_settings.saved", "Saved.");
-      setTabSaved(msg);
-      toast.success(msg);
-    } catch (error: unknown) {
-      const msg =
-        normalizeApiError(error, tt("grid_settings.save_participants_failed", "Could not save participant settings."));
-      setTabError(msg);
-      toast.error(msg);
-    } finally {
-      setParticipantsSaving(false);
-    }
-  };
-
   const canConfirmDelete =
     persistedGridNameRef.current.length > 0 && deleteConfirmText.trim() === persistedGridNameRef.current;
 
@@ -1869,8 +1021,8 @@ export default function GridSettingsTabs({
     "w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100";
   const solverDayHeatmap = useMemo<Partial<Record<string, number>>>(() => {
     const mapped: Partial<Record<string, number>> = {};
-    for (const dayKey of DAY_KEYS) {
-      mapped[String(DAY_KEY_TO_INDEX[dayKey])] = dayHeatmapValues[dayKey];
+    for (const [index, dayKey] of Object.entries(DAY_INDEX_TO_KEY)) {
+      mapped[index] = dayHeatmapValues[dayKey];
     }
     return mapped;
   }, [dayHeatmapValues]);
@@ -2184,6 +1336,7 @@ export default function GridSettingsTabs({
                           {timezone || tt("grid_settings.not_available", "Not available")}
                         </div>
                       </div>
+
                       <div className="sm:col-span-2">
                         <label className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">
                           {tt("grid_settings.time_window_mode", "Time window mode")}
@@ -2208,19 +1361,6 @@ export default function GridSettingsTabs({
                             "Soft windows allow backend warnings. Hard windows make backend preview reject out-of-window drops.",
                           )}
                         </p>
-                      </div>
-                      <div className="sm:col-span-2">
-                        <label className="inline-flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-300">
-                          <input
-                            type="checkbox"
-                            checked={allowOverstaffing}
-                            onChange={(event) => {
-                              clearDraftStructurePreview();
-                              setAllowOverstaffing(event.target.checked);
-                            }}
-                          />
-                          <span>{tt("grid_settings.allow_overstaffing", "Allow Overstaffing")}</span>
-                        </label>
                       </div>
                     </div>
 
@@ -2264,104 +1404,7 @@ export default function GridSettingsTabs({
                   </SettingsSectionCard>
                 ) : null}
 
-                {activeSection === "units" ? (
-                  <>
-                    <div className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-                      <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                        {tt("grid_settings.tiers_configuration", "Tiers Configuration")}
-                      </div>
-                      <label className="mt-3 inline-flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300">
-                        <input type="checkbox" checked={tiersEnabled} onChange={(event) => setTiersEnabled(event.target.checked)} />
-                        <span>{tt("grid_settings.tiers_enabled", "Tiers enabled")}</span>
-                      </label>
-                    </div>
-
-                    <div className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-                      <div className="mb-3 text-sm font-medium text-slate-900 dark:text-slate-100">
-                        {tt("grid_settings.hour_limits_by_tier", "Hour Limits by Tier")}
-                      </div>
-                      <div className="space-y-3">
-                        <TierInputs
-                          title={tt("grid_settings.max_hours_day_by_tier", "Max hours per day by tier")}
-                          help={tt("grid_solver_settings.max_hours_day_help", "Hard cap per day by participant tier.")}
-                          enabled={maxHoursDayByTierEnabled}
-                          onEnabledChange={setMaxHoursDayByTierEnabled}
-                          values={maxHoursDayByTier}
-                          onValuesChange={setMaxHoursDayByTier}
-                        />
-                        <TierInputs
-                          title={tt("grid_settings.max_hours_week_by_tier", "Max hours per week by tier")}
-                          help={tt("grid_solver_settings.max_hours_week_help", "Hard weekly cap by participant tier.")}
-                          enabled={maxHoursWeekByTierEnabled}
-                          onEnabledChange={setMaxHoursWeekByTierEnabled}
-                          values={maxHoursWeekByTier}
-                          onValuesChange={setMaxHoursWeekByTier}
-                        />
-                        <TierInputs
-                          title={tt("grid_settings.min_hours_week_by_tier", "Min hours per week by tier")}
-                          help={tt("grid_solver_settings.min_hours_week_help", "Weekly minimum target by participant tier.")}
-                          enabled={minHoursWeekByTierEnabled}
-                          onEnabledChange={setMinHoursWeekByTierEnabled}
-                          values={minHoursWeekByTier}
-                          onValuesChange={setMinHoursWeekByTier}
-                        />
-                        <TierInputs
-                          title={tt("grid_settings.min_cells_week_by_tier", "Min cells per week by tier")}
-                          help={tt("grid_settings.min_cells_week_by_tier_help", "Weekly minimum cell assignments by tier.")}
-                          enabled={minCellsWeekByTierEnabled}
-                          onEnabledChange={setMinCellsWeekByTierEnabled}
-                          values={minCellsWeekByTier}
-                          onValuesChange={setMinCellsWeekByTier}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-                      <div className="mb-3 text-sm font-medium text-slate-900 dark:text-slate-100">
-                        {tt("grid_settings.additional_participant_constraints", "Additional Participant Constraints")}
-                      </div>
-                      <div className="space-y-3">
-                        <NumberOption
-                          title={tt("grid_settings.min_rest_hours", "Minimum rest hours")}
-                          help={tt("grid_solver_settings.min_rest_hours_help", "Hard minimum rest between two assigned shifts.")}
-                          enabled={minRestHoursEnabled}
-                          onEnabledChange={setMinRestHoursEnabled}
-                          value={minRestHours}
-                          onValueChange={setMinRestHours}
-                          min={0}
-                          step={0.5}
-                        />
-                        <BooleanOption
-                          title={tt("grid_settings.min_hours_week_hard", "Minimum weekly hours are hard")}
-                          help={tt("grid_solver_settings.min_hours_week_hard_help", "If disabled, weekly minimum is soft and uses penalty weight.")}
-                          value={minHoursWeekHard}
-                          onChange={setMinHoursWeekHard}
-                        />
-                        <NumberOption
-                          title={tt("grid_settings.min_hours_week_weight", "Min weekly shortfall penalty weight")}
-                          help={tt("grid_solver_settings.min_hours_shortfall_weight_help", "Penalty multiplier used when minimum weekly hours are soft.")}
-                          enabled={minHoursWeekWeightEnabled}
-                          onEnabledChange={setMinHoursWeekWeightEnabled}
-                          value={minHoursWeekWeight}
-                          onValueChange={setMinHoursWeekWeight}
-                          min={0}
-                          step={0.1}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex justify-end">
-                      <button
-                        type="button"
-                        onClick={() => void saveParticipants()}
-                        disabled={participantsSaving}
-                        className="rounded-md bg-black px-4 py-2 text-sm text-white transition-colors hover:bg-slate-800 disabled:opacity-60"
-                      >
-                        {participantsSaving ? tt("common.saving", "Saving...") : tt("common.save", "Save")}
-                      </button>
-                    </div>
-                  </>
-                ) : null}
+                {activeSection === "units" ? <GridSchedulingRulesForm gridId={gridId} /> : null}
 
                 {activeSection === "danger" ? (
                   <SettingsSectionCard

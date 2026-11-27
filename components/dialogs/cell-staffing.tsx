@@ -441,6 +441,7 @@ export function CellStaffingEditor({
 
   const togglePool = (tier: Tier, id: string) => {
     if (staffCoveredIds.has(id)) return;
+    if (usingTiers && tierCounts[tier] <= 0) return;
     const targetTier: Tier = usingTiers ? tier : "PRIMARY";
     const set = new Set(tierPools[targetTier]);
     if (set.has(id)) set.delete(id);
@@ -546,6 +547,7 @@ export function CellStaffingEditor({
   };
 
   const handleChipClick = (participant: Participant) => {
+    if (usingTiers && participant.tier && tierCounts[participant.tier] <= 0) return;
     if (didLongPressRef.current) {
       didLongPressRef.current = false;
       longPressIdRef.current = null;
@@ -559,8 +561,6 @@ export function CellStaffingEditor({
     const id = String(participant.id);
     if (usingTiers) {
       if (!participant.tier) return;
-      const inPool = tierPools[participant.tier].includes(id);
-      if (tierCounts[participant.tier] === 0 && !inPool) return;
       togglePool(participant.tier, id);
       return;
     }
@@ -568,6 +568,9 @@ export function CellStaffingEditor({
   };
 
   const chipClassName = (participant: Participant) => {
+    if (usingTiers && participant.tier && tierCounts[participant.tier] <= 0) {
+      return "border-gray-200 bg-gray-50 text-gray-400 cursor-not-allowed";
+    }
     const id = String(participant.id);
     const inDraft = groupDraft.includes(id);
     const coveredByStaffGroup = memberGroupIndex.has(id);
@@ -581,9 +584,6 @@ export function CellStaffingEditor({
     }
     if (coveredByStaffGroup && !groupMode) {
       return "border-gray-300 bg-gray-100 text-gray-500 cursor-not-allowed";
-    }
-    if (usingTiers && participant.tier && tierCounts[participant.tier] === 0 && !inPool) {
-      return "border-gray-200 bg-gray-50 text-gray-400 cursor-not-allowed";
     }
     if (inPool) {
       return "border-gray-900 bg-gray-900 text-white";
@@ -640,7 +640,8 @@ export function CellStaffingEditor({
                     const inDraft = groupDraft.includes(id);
                     const draftDisabled = groupMode && !canToggleDraftMember(participant);
                     const inPool = tierPools[tier].includes(id);
-                    const poolDisabled = !groupMode && (coveredByStaffGroup || (tierCounts[tier] === 0 && !inPool));
+                    const tierDisabled = tierCounts[tier] <= 0;
+                    const poolDisabled = !groupMode && (coveredByStaffGroup || tierDisabled);
                     return (
                       <button
                         key={id}
@@ -655,9 +656,11 @@ export function CellStaffingEditor({
                         onPointerLeave={clearLongPress}
                         onPointerCancel={clearLongPress}
                         onClick={() => handleChipClick(participant)}
-                        disabled={groupMode ? !canToggleDraftMember(participant) && !inDraft : poolDisabled}
+                        disabled={tierDisabled || (groupMode ? !canToggleDraftMember(participant) && !inDraft : poolDisabled)}
                         title={
-                          coveredByStaffGroup
+                          tierDisabled
+                            ? t("cell_staffing.tier_count_zero")
+                            : coveredByStaffGroup
                             ? t("cell_staffing.already_in_staff_group", { index: Number(memberGroupIndex.get(id)) + 1 })
                             : inDraft
                             ? t("cell_staffing.in_current_draft_group")
@@ -821,7 +824,7 @@ export function CellStaffingEditor({
                             .join(" + ")}
                         </span>
                         <button type="button" className="text-gray-500" onClick={() => removeGroup(index)}>
-                          ×
+                          Ã—
                         </button>
                       </div>
                     ))}
@@ -834,4 +837,22 @@ export function CellStaffingEditor({
       </div>
     </div>
   );
+}
+
+
+export function convertStaffingTierMode(enabled: boolean, counts: TierCounts, pools: TierPools, participants: Participant[]) {
+  const ids = Array.from(new Set(TIERS.flatMap((tier) => pools[tier] || []))).map(String);
+  const total = TIERS.reduce((sum, tier) => sum + counts[tier], 0);
+  if (!enabled) return { counts: { PRIMARY: total, SECONDARY: 0, TERTIARY: 0 }, pools: { PRIMARY: ids, SECONDARY: [], TERTIARY: [] } };
+  const nextPools: TierPools = { PRIMARY: [], SECONDARY: [], TERTIARY: [] };
+  for (const person of participants) {
+    if (person.tier && ids.includes(String(person.id))) nextPools[person.tier].push(String(person.id));
+  }
+  const nextCounts: TierCounts = { PRIMARY: 0, SECONDARY: 0, TERTIARY: 0 };
+  let remaining = total;
+  for (const tier of TIERS) {
+    nextCounts[tier] = Math.min(remaining, nextPools[tier].length);
+    remaining -= nextCounts[tier];
+  }
+  return { counts: nextCounts, pools: nextPools };
 }

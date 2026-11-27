@@ -3,6 +3,7 @@ import { ApiError, LocalizedApiError, normalizeApiError } from "@/lib/api-errors
 
 
 import * as React from "react";
+import { getActiveTierPools } from "@/lib/active-tier-pools";
 import {
   Dialog,
   DialogContent,
@@ -13,6 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import {
   CellStaffingEditor,
+  convertStaffingTierMode,
   EMPTY_TIER_COUNTS,
   EMPTY_TIER_POOLS,
   buildStaffOptionsPayload,
@@ -340,6 +342,8 @@ export default function CreateCellDialog({
   const [allowOverstaffing, setAllowOverstaffing] = React.useState(false);
   const [gridAllowsOverstaffing, setGridAllowsOverstaffing] = React.useState(true);
   const [gridTierEnabled, setGridTierEnabled] = React.useState(true);
+  const [requireTiers, setRequireTiers] = React.useState(true);
+  const usingTiers = gridTierEnabled && requireTiers;
   const [globalUnitMode, setGlobalUnitMode] = React.useState<"AND" | "OR">("AND");
   const [unitModeOverride, setUnitModeOverride] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
@@ -352,10 +356,10 @@ export default function CreateCellDialog({
 
   const inferredHeadcount = React.useMemo(
     () =>
-      gridTierEnabled
+      usingTiers
         ? TIERS.reduce((sum, tier) => sum + Math.max(0, Number(tierCounts[tier] || 0)), 0)
         : Math.max(0, Number(tierCounts.PRIMARY || 0)),
-    [gridTierEnabled, tierCounts]
+    [usingTiers, tierCounts]
   );
   const participantMap = React.useMemo(
     () => Object.fromEntries(participants.map((p) => [String(p.id), p])) as Record<string, Participant>,
@@ -369,7 +373,7 @@ export default function CreateCellDialog({
     return caps;
   }, [participants]);
   const setTierCountsClamped = React.useCallback((next: TierCounts) => {
-    if (!gridTierEnabled) {
+    if (!usingTiers) {
       const cap = Math.max(1, participants.length);
       setTierCounts({
         PRIMARY: clampInt(next.PRIMARY || 0, 0, cap),
@@ -383,7 +387,7 @@ export default function CreateCellDialog({
       SECONDARY: clampInt(next.SECONDARY || 0, 0, participantTierCaps.SECONDARY),
       TERTIARY: clampInt(next.TERTIARY || 0, 0, participantTierCaps.TERTIARY),
     });
-  }, [gridTierEnabled, participantTierCaps, participants.length]);
+  }, [usingTiers, participantTierCaps, participants.length]);
   const unitNameById = React.useMemo(
     () =>
       Object.fromEntries(
@@ -495,7 +499,7 @@ export default function CreateCellDialog({
   }, [canShowMultiDayToggle, multiDayEnabled]);
 
   React.useEffect(() => {
-    if (!gridTierEnabled) {
+    if (!usingTiers) {
       const cap = Math.max(1, participants.length);
       setTierCounts((prev) => ({
         PRIMARY: clampInt(prev.PRIMARY || 0, 0, cap),
@@ -509,7 +513,7 @@ export default function CreateCellDialog({
       SECONDARY: clampInt(prev.SECONDARY || 0, 0, participantTierCaps.SECONDARY),
       TERTIARY: clampInt(prev.TERTIARY || 0, 0, participantTierCaps.TERTIARY),
     }));
-  }, [gridTierEnabled, participantTierCaps, participants.length]);
+  }, [usingTiers, participantTierCaps, participants.length]);
 
   React.useEffect(() => {
     if (maxDurationCellsAllowed == null) return;
@@ -525,7 +529,8 @@ export default function CreateCellDialog({
       setEqualSplit(false);
       setSplitOrderFlexible(false);
     }
-    const targetDays = clampInt(requiredSplitDays, 2, Math.max(2, maxSplitByDuration));
+    // Capacity sets a minimum, not an exact split count. Preserve valid choices.
+    const targetDays = clampInt(Math.max(splitDays, requiredSplitDays), 2, Math.max(2, maxSplitByDuration));
     if (splitDays !== targetDays) {
       setSplitDays(targetDays);
     }
@@ -649,6 +654,7 @@ export default function CreateCellDialog({
     setAvailableStaffGroups([]);
     setGridAllowsOverstaffing(true);
     setGridTierEnabled(true);
+    setRequireTiers(true);
     setGlobalUnitMode("AND");
     setUnitModeOverride(false);
     setAllowOverstaffing(false);
@@ -715,9 +721,9 @@ export default function CreateCellDialog({
   const unitsStepReady = !bundleSetsError;
   const staffingError = buildStaffingError(
     t,
-    gridTierEnabled,
+    usingTiers,
     tierCounts,
-    tierPools,
+    usingTiers ? getActiveTierPools(tierCounts, tierPools) : tierPools,
     staffGroups,
     availableStaffGroups,
     participantMap,
@@ -957,11 +963,11 @@ export default function CreateCellDialog({
     setSaving(true);
     setErr(null);
     try {
-      const normalizedTierCounts: TierCounts = gridTierEnabled
+      const normalizedTierCounts: TierCounts = usingTiers
         ? tierCounts
         : { PRIMARY: inferredHeadcount, SECONDARY: 0, TERTIARY: 0 };
-      const normalizedTierPools: TierPools = gridTierEnabled
-        ? tierPools
+      const normalizedTierPools: TierPools = usingTiers
+        ? getActiveTierPools(tierCounts, tierPools)
         : {
             PRIMARY: Array.from(new Set((tierPools.PRIMARY || []).map(String))).sort(),
             SECONDARY: [],
@@ -990,11 +996,12 @@ export default function CreateCellDialog({
         time_range_config: timeRangeId ? { id: Number(timeRangeId) } : null,
         colorHex: colorHex ?? undefined,
         headcount: inferredHeadcount,
+        require_tiers: requireTiers,
         allow_overstaffing: gridAllowsOverstaffing ? allowOverstaffing : null,
         unit_mode_override: unitModeOverride,
         bundle_mode: effectiveUnitMode,
       };
-      if (gridTierEnabled) {
+      if (usingTiers) {
         template.tier_counts = normalizedTierCounts;
         template.tier_pools = normalizedTierPools;
         template.participant_tier_config = { counts: normalizedTierCounts, pools: normalizedTierPools };
@@ -1434,9 +1441,19 @@ export default function CreateCellDialog({
                     </label>
                   </div>
                 )}
+                {gridTierEnabled && <label className="mb-3 flex items-center gap-2">
+                  <input type="checkbox" role="switch" checked={requireTiers} onChange={(event) => {
+                    const enabled = event.target.checked;
+                    const next = convertStaffingTierMode(enabled, tierCounts, tierPools, participants);
+                    setRequireTiers(enabled);
+                    setTierCounts(next.counts);
+                    setTierPools(next.pools);
+                  }} />
+                  {t("cell_staffing.require_tiers")}
+                </label>}
                 <CellStaffingEditor
                   participants={participants}
-                  tierEnabled={gridTierEnabled}
+                  tierEnabled={usingTiers}
                   tierCounts={tierCounts}
                   onTierCountsChange={setTierCountsClamped}
                   tierPools={tierPools}

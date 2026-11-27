@@ -31,9 +31,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  buildSolverParamsPayload,
   getGridSolverSettingsKey,
-  parseGridSolverSettings,
 } from "@/lib/grid-solver-settings";
 import { CELL_COLOR_OPTIONS, CELL_TEXT_DARK, CELL_TEXT_LIGHT } from "@/lib/cell-colors";
 import { writeGridScheduleViewMode } from "@/lib/schedule-view";
@@ -2203,11 +2201,11 @@ export default function SolveOverlay({
   };
 
   const computeCurrentSolveInputSignature = async () => {
-    const settingsKey = getGridSolverSettingsKey(gridId);
-    const parsedSettings = parseGridSolverSettings(window.localStorage.getItem(settingsKey));
-    const solverParams = buildSolverParamsPayload(parsedSettings);
-
     const context = await fetchGridScreenContext(gridId, scheduleViewMode);
+    // Persisted Grid rules are shared across browsers and supervisors. A local
+    // cache must never override the creation profile or another user's edits.
+    const gridSettings = context?.grid as { solver_options?: Record<string, unknown> } | undefined;
+    const solverParams: Record<string, unknown> = { ...(gridSettings?.solver_options ?? {}) };
     const scheduleCandidate =
       (scheduleViewMode === "published"
         ? readPublishedScheduleCandidateFromContext(context)
@@ -2302,7 +2300,9 @@ export default function SolveOverlay({
 
     return {
       signature: stableStringify(signaturePayload),
-      solverParams,
+      // Django reads the current persisted rules for each request. Sending the
+      // cached context back as overrides could undo another supervisor's edits.
+      solverParams: {} as Record<string, unknown>,
       maxUpdatedAt,
     };
   };
