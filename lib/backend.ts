@@ -15,7 +15,7 @@ async function readDataOrThrow(res: Response) {
 }
 
 /** Llama al DRF con el access token si existe; si 401 -> lanza ApiError(401) */
-export async function backendFetchJSON<T>(path: string, init?: RequestInit): Promise<T> {
+export async function backendFetchJSON<T>(path: string, init?: RequestInit, options: { allowRefresh?: boolean } = {}): Promise<T> {
   const callWithAccess = async (access: string | null) => {
     const headers: HeadersInit = {
       ...(init?.headers || {}),
@@ -27,7 +27,7 @@ export async function backendFetchJSON<T>(path: string, init?: RequestInit): Pro
   let access = await getAccessToken();
   let response = await callWithAccess(access ?? null);
 
-  if (response.status === 401) {
+  if (response.status === 401 && options.allowRefresh !== false) {
     const refresh = await getRefreshToken();
     if (refresh) {
       const refreshResponse = await fetch(`${BASE}/api/auth/refresh/`, {

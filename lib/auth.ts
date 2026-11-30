@@ -1,5 +1,6 @@
 // lib/auth.ts
 
+import { getAccessToken } from "./cookies";
 import { redirect } from "next/navigation";
 import { backendFetchJSON } from "./backend";
 import { ApiError } from "./errors";
@@ -7,7 +8,9 @@ import type { User } from "./types";
 
 export async function getCurrentUser(): Promise<User | null> {
   try {
-    const me = await backendFetchJSON<User>("/api/auth/whoami/");
+    if (!(await getAccessToken())) return null;
+    // Identity reads must not revive an expired session during navigation.
+    const me = await backendFetchJSON<User>("/api/auth/whoami/", undefined, { allowRefresh: false });
     return me;
   } catch {
     return null;

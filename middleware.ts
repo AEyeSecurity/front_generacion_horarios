@@ -1,3 +1,4 @@
+import { isPublicPage, hasUnexpiredAccess } from "@/lib/page-session";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
@@ -16,29 +17,30 @@ export function middleware(req: NextRequest) {
 
   if (pathname.startsWith("/api/")) return NextResponse.next();
 
-  // Public pages
-  if (
-    pathname === "/" ||
-    pathname === "/home" ||
-    pathname.startsWith("/login") ||
-    pathname.startsWith("/register") ||
-    pathname.startsWith("/verify-email") ||
-    pathname.startsWith("/verify-code") ||
-    pathname.startsWith("/password-reset") ||
-    pathname.startsWith("/invite")
-  ) {
-    return NextResponse.next();
+  const active = hasUnexpiredAccess(req.cookies.get(ACCESS)?.value);
+  const publicPage = isPublicPage(pathname);
+  const expiredCookies = !active && (req.cookies.has(ACCESS) || req.cookies.has(process.env.AUTH_REFRESH_COOKIE!));
+  // Strip stale credentials from this very render, not only from the next request.
+  if (expiredCookies) {
+    req.cookies.delete(ACCESS);
+    req.cookies.delete(process.env.AUTH_REFRESH_COOKIE!);
   }
-
-  // Protected pages (simple cookie presence)
-  if (!req.cookies.get(ACCESS)?.value) {
+  let response: NextResponse;
+  if (!publicPage && !active) {
     const url = req.nextUrl.clone();
-    url.pathname = "/login";
-    url.searchParams.set("next", pathname);
-    return NextResponse.redirect(url);
+    url.pathname = '/login';
+    url.search = '';
+    url.searchParams.set('next', pathname + req.nextUrl.search);
+    response = NextResponse.redirect(url);
+  } else {
+    response = NextResponse.next({ request: { headers: req.headers } });
   }
-  
-  return NextResponse.next();
+  if (expiredCookies) {
+    for (const name of [ACCESS, process.env.AUTH_REFRESH_COOKIE!]) {
+      response.cookies.set(name, '', { path: '/', domain: process.env.AUTH_COOKIE_DOMAIN || undefined, httpOnly: true, secure: process.env.AUTH_COOKIE_SECURE === 'true', sameSite: 'lax', maxAge: 0 });
+    }
+  }
+  return response;
 }
 
 export const config = {

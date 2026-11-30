@@ -1,9 +1,9 @@
 import Image from "next/image";
-import Link from "next/link";
 import localFont from "next/font/local";
-import { CalendarDays, Users, Clock } from "lucide-react";
-import RotatingText from "@/components/animations/RotatingText";
-import Squares from "@/components/animations/Squares";
+import RotatingText from "./LandingRotatingText";
+import ScheduleStory from "./ScheduleStory";
+import LandingDetails from "./LandingDetails";
+
 import { t as translate, type I18nKey } from "@/lib/i18n";
 import { normalizePreferredLanguage, type PreferredLanguage } from "@/lib/language";
 
@@ -14,6 +14,7 @@ const sourceSerif = localFont({
     { path: "../../app/fonts/source-serif/SourceSerif4-Bold.ttf", weight: "700", style: "normal" },
   ],
   display: "swap",
+  variable: "--landing-serif",
 });
 
 type LandingPageProps = {
@@ -24,19 +25,12 @@ export default function LandingPage({ language = "en-US" }: LandingPageProps) {
   const locale = normalizePreferredLanguage(language);
   const t = (key: I18nKey, params?: Record<string, string | number>) => translate(locale, key, params);
   return (
-    <div className="min-h-screen flex flex-col bg-white relative overflow-hidden">
-      <div className="absolute inset-0 z-0 pointer-events-none">
-        <Squares
-          speed={0.5}
-          squareSize={40}
-          direction="diagonal"
-          borderColor="#D7D2E6"
-          hoverFillColor="#F4F1FF"
-        />
-      </div>
+    <div className={`${sourceSerif.variable} min-h-screen flex flex-col bg-white relative text-neutral-950`}>
+      <div aria-hidden="true" className="absolute inset-0 pointer-events-none" style={{ backgroundImage: "linear-gradient(#e5e5e555 1px, transparent 1px), linear-gradient(90deg, #e5e5e555 1px, transparent 1px)", backgroundSize: "40px 40px" }} />
 
-      <main className="flex-1 relative z-10">
+      <div className="flex-1 relative z-10">
         <section className="mx-auto max-w-4xl px-4 py-16 sm:py-20 text-center">
+          <p className="mb-7 text-[10px] tracking-[.22em] text-neutral-500">{t("landing.story.eyebrow")}</p>
           <h1 className={`${sourceSerif.className} text-4xl sm:text-6xl font-extrabold leading-tight tracking-tight`}>
             <span>{t("landing.manage_your")} </span>
             <RotatingText
@@ -59,72 +53,29 @@ export default function LandingPage({ language = "en-US" }: LandingPageProps) {
             {t("landing.hero_description")}
           </p>
 
-          <div className="mt-10">
-            <Link
-              href="/register"
-              className="inline-flex items-center px-6 py-3 rounded bg-black text-white text-base"
-            >
-              {t("landing.start_now")}
-            </Link>
-          </div>
+
         </section>
 
-        <section className="mx-auto max-w-6xl px-4 pb-16">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-8 text-center">
-            <div className="flex flex-col items-center gap-3">
-              <div className="w-12 h-12 rounded-xl bg-black flex items-center justify-center">
-                <CalendarDays className="w-6 h-6 text-white" aria-hidden />
-              </div>
-              <h3 className="font-semibold text-lg">{t("landing.flexible_grids")}</h3>
-              <p className="text-gray-700">
-                {t("landing.flexible_grids_description")}
-              </p>
-            </div>
+        <p className="pb-12 text-center text-xs text-neutral-500">{t("landing.story.scroll")} <span aria-hidden="true">&#8595;</span></p>
+        <ScheduleStory language={locale} />
 
-            <div className="flex flex-col items-center gap-3">
-              <div className="w-12 h-12 rounded-xl bg-black flex items-center justify-center">
-                <Users className="w-6 h-6 text-white" aria-hidden />
-              </div>
-              <h3 className="font-semibold text-lg">{t("landing.team_management")}</h3>
-              <p className="text-gray-700">
-                {t("landing.team_management_description")}
-              </p>
-            </div>
+      <LandingDetails language={locale} />
+      </div>
 
-            <div className="flex flex-col items-center gap-3">
-              <div className="w-12 h-12 rounded-xl bg-black flex items-center justify-center">
-                <Clock className="w-6 h-6 text-white" aria-hidden />
-              </div>
-              <h3 className="font-semibold text-lg">{t("landing.availability_rules")}</h3>
-              <p className="text-gray-700">
-                {t("landing.availability_rules_description")}
-              </p>
+      <footer className="relative z-10 overflow-hidden bg-neutral-950 text-white">
+        <div aria-hidden className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top_right,#ffffff12,transparent_65%)]" />
+        <div className="relative mx-auto max-w-6xl px-6 pt-16 pb-8">
+          <div className="grid items-center gap-10 md:grid-cols-[1fr_2fr]">
+            <h2 className="text-left text-4xl tracking-tight" style={{ fontFamily: "var(--landing-serif)" }}>{t("landing.partners")}</h2>
+            <div role="region" aria-label={t("landing.partners")} tabIndex={0} className="flex min-w-0 snap-x snap-mandatory gap-4 overflow-x-auto pb-4 focus-visible:outline focus-visible:outline-white">
+              {[{ src: "/polo52.png", alt: "landing.polo_52_alt" }, { src: "/ucc.png", alt: "landing.ucc_alt" }].map(partner => <div key={partner.src} className="flex min-w-[220px] flex-1 snap-start items-center justify-center gap-5 rounded-2xl border border-white/15 bg-white/5 px-8 py-8">
+                <Image src={partner.src} alt={t(partner.alt as I18nKey)} width={64} height={64} className="h-14 w-16 shrink-0 object-contain" />
+              </div>)}
             </div>
           </div>
-        </section>
-      </main>
-
-      <footer className="bg-black text-gray-300 relative z-10">
-        <div className="mx-auto max-w-6xl px-4 py-8">
-          <div className="flex items-center justify-center gap-10">
-            <Image
-              src="/polo52.png"
-              alt={t("landing.polo_52_alt")}
-              width={50}
-              height={36}
-              priority
-            />
-            <Image
-              src="/ucc.png"
-              alt={t("landing.ucc_alt")}
-              width={50}
-              height={36}
-              priority
-            />
+          <div className="mt-10 flex justify-end border-t border-white/15 pt-7 text-right text-xs text-neutral-400">
+            <p>{t("landing.copyright", { year: new Date().getFullYear() })}</p>
           </div>
-          <p className="mt-6 text-center text-sm">
-            {t("landing.footer_text", { year: new Date().getFullYear() })}
-          </p>
         </div>
       </footer>
     </div>

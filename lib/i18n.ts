@@ -1,8 +1,10 @@
+import { LANDING_EN, LANDING_ES } from "./landing-translations";
 import { ERROR_EN, ERROR_ES } from "./api-error-translations";
 import { normalizePreferredLanguage, type PreferredLanguage } from "@/lib/language";
 
 const EN_US = {
   ...ERROR_EN,
+  ...LANDING_EN,
   "cell_staffing.require_tiers": "Require staffing by tier",
   "grid_settings.hours_slot_alignment": "Use multiples of {minutes} minutes.",
   "app.metadata_title": "Shift Scheduler",
@@ -1155,7 +1157,7 @@ const EN_US = {
   "landing.projects": "projects",
   "landing.like_a_pro": "like a pro",
   "landing.hero_description":
-    "Create, organize, and share scheduling grids. A Google-Docs-like experience for calendar management.",
+    "A Google-Docs-like experience for calendar management.",
   "landing.start_now": "Start Now",
   "landing.flexible_grids": "Flexible Grids",
   "landing.flexible_grids_description": "Build weekly calendars with custom days and time windows.",
@@ -1442,6 +1444,7 @@ type Dictionary = Record<I18nKey, string>;
 
 const ES_AR: Dictionary = {
   ...EN_US,
+  ...LANDING_ES,
   ...ERROR_ES,
   "cell_staffing.require_tiers": "Exigir dotación por nivel",
   "grid_settings.hours_slot_alignment": "Usá múltiplos de {minutes} minutos.",
@@ -2186,7 +2189,7 @@ const ES_AR: Dictionary = {
   "landing.projects": "proyectos",
   "landing.like_a_pro": "como un profesional",
   "landing.hero_description":
-    "Creá, organizá y compartí grillas de horarios. Una experiencia tipo Google Docs para gestionar calendarios.",
+    "Una experiencia al estilo Google Docs para gestionar calendarios.",
   "landing.start_now": "Empezar ahora",
   "landing.flexible_grids": "Grillas flexibles",
   "landing.flexible_grids_description": "Construye calendarios semanales con días y franjas horarias personalizadas.",

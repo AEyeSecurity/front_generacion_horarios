@@ -1,4 +1,5 @@
 "use client";
+import { isPublicPage } from "@/lib/page-session";
 import { LocalizedApiError, normalizeApiError } from "@/lib/api-errors";
 
 
@@ -72,7 +73,7 @@ export async function handleSessionExpired(options: { redirectWith?: (url: strin
   sessionExpiryHandling = true;
   toast.error(sessionExpiredMessage(), { id: "session-expired" });
   await clearAuthSession();
-  if (options.redirect !== false && typeof window !== "undefined") {
+  if (options.redirect !== false && typeof window !== "undefined" && !isPublicPage(window.location.pathname)) {
     const loginUrl = buildLoginUrl();
     if (options.redirectWith) {
       options.redirectWith(loginUrl);
